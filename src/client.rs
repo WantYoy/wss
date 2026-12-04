@@ -239,6 +239,8 @@ pub struct TaskDetailsData {
     pub boxid: String,
     #[serde(default)]
     pub file_count: String,
+    #[serde(default)]
+    pub need_pwd: bool,
     // #[serde(default)]
     // pub file_size: String,
 }
@@ -873,7 +875,7 @@ impl WssClient {
         })
     }
 
-    pub async fn download_from_social(&mut self, code: &str) -> Result<String> {
+    pub async fn download_from_social(&mut self, code: &str, password: &str) -> Result<String> {
         // 1. 匿名登录获取 Token
         println!("[步骤 1] 正在请求匿名登录...");
 
@@ -902,10 +904,10 @@ impl WssClient {
         let tid = code_resp.data.tid;
         println!("找到取件码 {} 的对应taskid: {}", code, tid);
 
-        self.download(&tid, "").await
+        self.download(&tid, password).await
     }
 
-    pub async fn download_from_code(&mut self, code: &str) -> Result<String> {
+    pub async fn download_from_code(&mut self, code: &str, password: &str) -> Result<String> {
         // 1. 匿名登录获取 Token
         println!("[步骤 1] 正在请求匿名登录...");
 
@@ -934,7 +936,7 @@ impl WssClient {
         let tid = code_resp.data.tid;
         println!("找到取件码 {} 的对应taskid: {}", code, tid);
 
-        self.download(&tid, "").await
+        self.download(&tid, password).await
     }
 
     pub async fn download(&mut self, tid: &str, password: &str) -> Result<String> {
@@ -961,11 +963,14 @@ impl WssClient {
         let mgr_task_resp: ApiResponse<TaskDetailsData> =
             serde_json::from_slice(&resp).unwrap_or_default();
         // println!("响应: {}", String::from_utf8_lossy(&resp));
-        if mgr_task_resp.code != 0 || mgr_task_resp.data.boxid.is_empty() {
+        if mgr_task_resp.code != 0 {
             bail!(
                 "获取 taskid 具体信息失败，响应: {}",
                 String::from_utf8_lossy(&resp)
             );
+        }
+        if mgr_task_resp.data.need_pwd {
+            bail!("下载文件失败, 密码错误");
         }
         let boxid = mgr_task_resp.data.boxid;
         let mut ufileid = mgr_task_resp.data.ufileid;
