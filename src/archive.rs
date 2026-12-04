@@ -234,7 +234,7 @@ mod tests {
         ] {
             let file_path = dir.path().join(name);
             std::fs::write(&file_path, content).unwrap();
-            let prepared = prepare_uploads(&[file_path.clone()]).unwrap();
+            let prepared = prepare_uploads(std::slice::from_ref(&file_path)).unwrap();
             assert!(!prepared.is_dir);
             assert_eq!(prepared.entries.len(), 1);
             let entry = &prepared.entries[0];
@@ -259,7 +259,7 @@ mod tests {
         let file_path = dir.path().join("notes.txt");
         std::fs::write(&file_path, b"plain text").unwrap();
 
-        let prepared = prepare_uploads(&[file_path.clone()]).unwrap();
+        let prepared = prepare_uploads(std::slice::from_ref(&file_path)).unwrap();
         assert!(!prepared.is_dir);
         assert_eq!(prepared.entries.len(), 1);
         assert!(!prepared.entries[0].was_compressed);

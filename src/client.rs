@@ -326,15 +326,14 @@ pub struct FileListData {
 
 #[derive(Deserialize)]
 pub struct FileItem {
-    pub fid: String,
-
+    // pub fid: String,
     #[serde(rename = "type")]
     pub file_type: i32, // 1 是文件, 2 是文件夹
 
     // pub linkid: String,
     // pub status: i32,             // 数字 0
-    pub bid: String,
-    pub pid: String,
+    // pub bid: String,
+    // pub pid: String,
     // pub pin: i32,                // 数字 0
     pub fname: String,
     // pub title: String,           // 空串也保留，不用 Option
@@ -349,7 +348,7 @@ pub struct FileItem {
     // pub icon: String,            // JSON 是字符串 "9"，不是数字
     // pub preview: String,
     // pub t: String,
-    pub filenu: i32, // 文件是 1, 文件夹是 文件夹下文件的数量
+    // pub filenu: i32, // 文件是 1, 文件夹是 文件夹下文件的数量
 }
 
 pub struct SortDetail;
@@ -1007,7 +1006,7 @@ impl WssClient {
 
         // 1.5. 用取件码换 taskid
         println!("[步骤 1.5] 获取 taskid...");
-        let code_payload = CodePayload { code: &code };
+        let code_payload = CodePayload { code };
         let resp = self
             .post_json("/ap/task/use_code", Some(&code_payload), &[])
             .await
@@ -1045,8 +1044,8 @@ impl WssClient {
         // 2. 获取 task 详细信息
         println!("[步骤 2] 正在获取 {} 具体信息...", tid);
         let mgr_task_payload = MgrTaskPayload {
-            tid: tid,
-            password: password,
+            tid,
+            password,
             ufileid: "",
         };
         let resp = self
