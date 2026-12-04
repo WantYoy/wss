@@ -1,6 +1,6 @@
 [package]
 name = "wss"
-version = "0.0.1"
+version = "1.0.1"
 edition = "2024"
 
 [dependencies]
@@ -14,10 +14,35 @@ hex = "0.4"
 http-body = "1"
 indicatif = "0.17"
 md-5 = "0.10"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "hickory-dns"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util", "time"] }
+tokio = { version = "1", features = ["rt", "fs", "io-util", "time"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+
+[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["hickory-dns"] }
+
+
+[profile.release]
+# 1. 优化级别：
+#    - 追求极致运行速度用 3
+#    - 追求极小体积用 "z" 或 "s"（你的程序是网络 IO 密集型，用 "z" 几乎不影响上传速度，但体积更小）
+opt-level = "z"
+
+# 2. 链接时优化（Link Time Optimization）：
+#    跨 crate 进行内联和死代码消除，既能显著减体积，又能提性能（缺点是 release 编译变慢）
+lto = true
+
+# 3. 减少代码生成单元，让编译器做更彻底的全局优化
+codegen-units = 1
+
+# 4. 去掉 panic 时的栈展开（unwinding）信息：体积直接小一截，运行也略快
+#    注意：开启后程序 panic 会直接退出，不能使用 std::panic::catch_unwind
+panic = "abort"
+
+# 5. 自动剥离调试符号（Rust 1.59+ 原生支持，通常能让体积直接减半）
+strip = true

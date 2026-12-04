@@ -5,11 +5,11 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use bytes::Bytes;
+use bytes::{BufMut, Bytes, BytesMut};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::header::{
-    ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN,
+    ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN,
     REFERER, USER_AGENT,
 };
 use reqwest::{Body, Client, Method};
@@ -410,23 +410,24 @@ fn parse_get_code_response(resp: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(resp).into_owned())
 }
 
-const UPLOAD_CHUNK_SIZE: usize = 32 * 1024;
+const UPLOAD_CHUNK_SIZE: usize = 256 * 1024;
 
 /// Async streaming `http_body::Body` that tracks uploaded bytes via `indicatif::ProgressBar`.
 struct ProgressFileBody<R> {
     reader: R,
     remaining: u64,
     bar: ProgressBar,
-    buf: Vec<u8>,
+    buf: BytesMut,
 }
 
 impl<R> ProgressFileBody<R> {
     fn new(reader: R, file_size: u64, bar: ProgressBar) -> Self {
+        let initial_cap = (UPLOAD_CHUNK_SIZE as u64).min(file_size) as usize;
         Self {
             reader,
             remaining: file_size,
             bar,
-            buf: vec![0u8; UPLOAD_CHUNK_SIZE],
+            buf: BytesMut::with_capacity(initial_cap),
         }
     }
 }
@@ -444,22 +445,31 @@ impl<R: AsyncRead + Unpin> HttpBody for ProgressFileBody<R> {
             return Poll::Ready(None);
         }
 
-        let max_read = std::cmp::min(this.buf.len() as u64, this.remaining) as usize;
-        let mut read_buf = ReadBuf::new(&mut this.buf[..max_read]);
+        let want = (UPLOAD_CHUNK_SIZE as u64).min(this.remaining) as usize;
+        if this.buf.capacity() < want {
+            this.buf.reserve(want);
+        }
+
+        let spare = this.buf.spare_capacity_mut();
+        let max_read = spare.len().min(want);
+        let mut read_buf = ReadBuf::uninit(&mut spare[..max_read]);
 
         match Pin::new(&mut this.reader).poll_read(cx, &mut read_buf) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
             Poll::Ready(Ok(())) => {
-                let filled = read_buf.filled();
-                if filled.is_empty() {
+                let n = read_buf.filled().len();
+                if n == 0 {
                     this.remaining = 0;
                     Poll::Ready(None)
                 } else {
-                    let n = filled.len() as u64;
-                    this.remaining = this.remaining.saturating_sub(n);
-                    this.bar.inc(n);
-                    Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(filled)))))
+                    // SAFETY: `poll_read` 已保证将前 `n` 字节初始化完毕
+                    unsafe { this.buf.advance_mut(n) };
+                    let data = this.buf.split().freeze();
+                    let n_u64 = n as u64;
+                    this.remaining = this.remaining.saturating_sub(n_u64);
+                    this.bar.inc(n_u64);
+                    Poll::Ready(Some(Ok(Frame::data(data))))
                 }
             }
         }
@@ -483,9 +493,20 @@ pub struct WssClient {
 
 impl WssClient {
     pub fn new(no_proxy: bool) -> Result<Self> {
-        let mut http_builder = Client::builder().timeout(Duration::from_secs(30));
+        let mut default_headers = HeaderMap::new();
+        default_headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
+        default_headers.insert(ORIGIN, HeaderValue::from_static(BASE_URL));
+        default_headers.insert(REFERER, HeaderValue::from_static("https://www.wenshushu.cn/"));
+        default_headers.insert(
+            ACCEPT_LANGUAGE,
+            HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
+        );
+        let mut http_builder = Client::builder()
+            .default_headers(default_headers)
+            .timeout(Duration::from_secs(30));
         let mut cos_builder = Client::builder()
             // .http1_only()
+            // .http2_adaptive_window(true)
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(600));
@@ -509,9 +530,9 @@ impl WssClient {
         path: &str,
         body: Option<&T>,
         custom_headers: &[(&str, &str)],
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Bytes> {
         // 序列化
-        let payload: Option<Vec<u8>> = match body {
+        let payload= match body {
             Some(b) => Some(serde_json::to_vec(b)?),
             None => None,
         };
@@ -519,11 +540,11 @@ impl WssClient {
         let mut headers: Vec<(&str, &str)> = Vec::with_capacity(custom_headers.len() + 1);
         headers.extend_from_slice(custom_headers);
         headers.push((CONTENT_TYPE.as_str(), "application/json"));
-        self.execute_request(Method::POST, path, payload.as_deref(), &headers)
+        self.execute_request(Method::POST, path, payload, &headers)
             .await
     }
 
-    async fn get(&self, path: &str, custom_headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+    async fn get(&self, path: &str, custom_headers: &[(&str, &str)]) -> Result<Bytes> {
         self.execute_request(Method::GET, path, None, custom_headers)
             .await
     }
@@ -532,30 +553,15 @@ impl WssClient {
         &self,
         method: Method,
         path: &str,
-        body: Option<&[u8]>,
+        body: Option<Vec<u8>>,
         custom_headers: &[(&str, &str)],
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Bytes> {
         let url = format!("{BASE_URL}{path}");
-        let mut headers = HeaderMap::new();
-        // headers.insert(
-        //     CONTENT_TYPE,
-        //     HeaderValue::from_static("application/json;charset=UTF-8"),
-        // );
-        // headers.insert(
-        //     ACCEPT,
-        //     HeaderValue::from_static("application/json, text/plain, */*"),
-        // );
+        let mut req = self.http.request(method, &url);
         // headers.insert(
         //     HeaderName::from_static("prod"),
         //     HeaderValue::from_static(PROD_HEADER),
         // );
-        headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
-        headers.insert(ORIGIN, HeaderValue::from_static(BASE_URL));
-        headers.insert(
-            REFERER,
-            HeaderValue::from_static("https://www.wenshushu.cn/"),
-        );
-        headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US, en;q=0.9"));
         // headers.insert(
         //     HeaderName::from_static("sec-ch-ua"),
         //     HeaderValue::from_static(
@@ -571,29 +577,40 @@ impl WssClient {
         //     HeaderValue::from_static("\"Linux\""),
         // );
 
+        // 只按需附加动态请求头，不再手动 new HeaderMap
         if !self.token.is_empty() {
-            let token_val = HeaderValue::from_str(&self.token).context("无效的 X-TOKEN 头部值")?;
-            headers.insert(HeaderName::from_static("x-token"), token_val);
+            req = req.header("X-TOKEN", &self.token);
         }
 
         for &(k, v) in custom_headers {
-            let name = HeaderName::from_bytes(k.as_bytes())
-                .with_context(|| format!("无效的请求头名称: {k}"))?;
-            let val = HeaderValue::from_str(v).with_context(|| format!("无效的请求头值: {k}"))?;
-            headers.insert(name, val);
+            req = req.header(k, v);
         }
 
-        let mut req = self.http.request(method, &url).headers(headers);
         if let Some(bytes) = body {
-            req = req.body(bytes.to_vec());
+            req = req.body(bytes);
         }
 
         let resp = req
             .send()
             .await
             .with_context(|| format!("请求 {path} 失败"))?;
-        let bytes = resp.bytes().await.context("读取响应体失败")?;
-        Ok(bytes.to_vec())
+
+        let status = resp.status();
+
+        let bytes = resp
+            .bytes()
+            .await
+            .with_context(|| format!("读取 {path} 响应体失败"))?;
+
+        if !status.is_success() {
+            bail!(
+                "请求 {path} 返回错误状态 {}: {}",
+                status.as_u16(),
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+
+        Ok(bytes)
     }
 
     async fn anonymous_login(&self) -> Result<String> {
@@ -718,7 +735,7 @@ impl WssClient {
             .await
             .context("任务注册请求失败")?;
 
-        println!("响应: {}", String::from_utf8(resp.clone())?);
+        println!("响应: {}", String::from_utf8_lossy(&resp));
 
         let task_resp: ApiResponse<TaskData> =
             serde_json::from_slice(&resp).context("解析任务响应失败")?;
@@ -1090,7 +1107,7 @@ impl WssClient {
 
         // 2. 创建文件并使用 BufWriter 减少磁盘写入系统调用
         let file = File::create(path).await?;
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::with_capacity(256 * 1024, file);
 
         // 3. 分块读取并异步写入
         while let Some(chunk) = resp.chunk().await? {
@@ -1210,7 +1227,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        let rt = tokio::runtime::Builder::new_multi_thread()
+        let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
