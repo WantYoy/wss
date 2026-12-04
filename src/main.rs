@@ -8,7 +8,7 @@ use std::process;
 use anyhow::{Result, bail};
 use clap::{ArgGroup, Parser, Subcommand};
 
-use crate::archive::{prepare_uploads};
+use crate::archive::prepare_uploads;
 use crate::client::{UploadItem, UploadOptions, WssClient};
 use crate::crypto::{FileHashes, compute_hashes};
 
@@ -20,12 +20,11 @@ use crate::crypto::{FileHashes, compute_hashes};
 )]
 struct Cli {
     /// 忽略系统代理环境变量 (HTTP_PROXY/HTTPS_PROXY)
-    #[arg(long, global=true)]
+    #[arg(long, global = true)]
     no_proxy: bool,
 
     #[command(subcommand)]
     command: Commands,
-    
 }
 
 #[derive(Debug, Subcommand)]
@@ -66,8 +65,8 @@ enum Commands {
 
         /// 取件码
         #[arg(long, group = "source")]
-        code: Option<String>
-    }
+        code: Option<String>,
+    },
 }
 
 struct HashedEntry {
@@ -81,7 +80,13 @@ async fn run() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Upload{sender, remark, pwd, code, paths} => {
+        Commands::Upload {
+            sender,
+            remark,
+            pwd,
+            code,
+            paths,
+        } => {
             let prepared = prepare_uploads(&paths)?;
             let mut hashed_entries = Vec::with_capacity(prepared.entries.len());
             let mut total_size: u64 = 0;
@@ -113,7 +118,10 @@ async fn run() -> Result<()> {
                 );
             } else if paths.len() == 1 {
                 if let Some(first) = hashed_entries.first() {
-                    println!("文件: {} (大小: {} 字节)", first.upload_name, first.file_size);
+                    println!(
+                        "文件: {} (大小: {} 字节)",
+                        first.upload_name, first.file_size
+                    );
                 }
             } else {
                 println!(
@@ -155,7 +163,7 @@ async fn run() -> Result<()> {
                 println!("🔑 取件码: {code}");
             }
         }
-        Commands::Download{link, code} => {
+        Commands::Download { link, code } => {
             let mut client = WssClient::new(cli.no_proxy)?;
             let name = match (link, code) {
                 (Some(link), None) => {
@@ -171,7 +179,7 @@ async fn run() -> Result<()> {
                 _ => bail!("必须且只能提供分享链接或取件码之一"),
             };
             println!("\n✅ 文件已下载到 {}", name);
-        },
+        }
     }
 
     Ok(())
@@ -215,7 +223,13 @@ mod tests {
         .unwrap();
 
         match cli.command {
-            Commands::Upload { sender, remark, pwd, code, paths } => {
+            Commands::Upload {
+                sender,
+                remark,
+                pwd,
+                code,
+                paths,
+            } => {
                 assert_eq!(sender, "张三");
                 assert_eq!(remark, "测试");
                 assert_eq!(pwd, "123456");
@@ -223,13 +237,11 @@ mod tests {
                 assert!(cli.no_proxy);
                 assert_eq!(paths, vec![PathBuf::from("./rust")]);
             }
-            Commands::Download{link, code} => {
+            Commands::Download { link, code } => {
                 assert_eq!(link.unwrap(), "https://example");
                 assert_eq!(code.unwrap(), "123456");
             }
         }
-
-        
     }
 
     #[test]

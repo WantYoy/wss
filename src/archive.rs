@@ -93,7 +93,8 @@ fn prepare_single_entry(
     index: usize,
     temp_dir: &mut Option<TempDir>,
 ) -> Result<PreparedEntry> {
-    if !is_apk_or_exe(input_path) { // 不是apk/exe, 直接返回上传信息
+    if !is_apk_or_exe(input_path) {
+        // 不是apk/exe, 直接返回上传信息
         return Ok(PreparedEntry {
             upload_path: input_path.to_path_buf(),
             upload_name,
@@ -167,7 +168,12 @@ pub fn prepare_uploads(input_paths: &[PathBuf]) -> Result<PreparedUpload> {
                 .with_context(|| format!("无效的文件名: {}", input_path.display()))?
                 .to_string();
             let idx = all_entries.len();
-            all_entries.push(prepare_single_entry(input_path, orig_name, idx, &mut temp_dir)?);
+            all_entries.push(prepare_single_entry(
+                input_path,
+                orig_name,
+                idx,
+                &mut temp_dir,
+            )?);
         } else if metadata.is_dir() {
             dir_count += 1;
             let root_name = resolve_dir_name(input_path)?;
@@ -183,7 +189,10 @@ pub fn prepare_uploads(input_paths: &[PathBuf]) -> Result<PreparedUpload> {
                 let upload_name = format!("{root_name}/{rel_slash}");
                 let idx = all_entries.len();
                 all_entries.push(prepare_single_entry(
-                    &file_path, upload_name, idx, &mut temp_dir,
+                    &file_path,
+                    upload_name,
+                    idx,
+                    &mut temp_dir,
                 )?);
             }
         } else {

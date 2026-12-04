@@ -9,7 +9,8 @@ use bytes::Bytes;
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::header::{
-    ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN, REFERER, USER_AGENT,
+    ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN,
+    REFERER, USER_AGENT,
 };
 use reqwest::{Body, Client, Method};
 use serde::{Deserialize, Serialize};
@@ -328,7 +329,7 @@ pub struct FileItem {
     pub fid: String,
 
     #[serde(rename = "type")]
-    pub file_type: i32,          // 1 是文件, 2 是文件夹
+    pub file_type: i32, // 1 是文件, 2 是文件夹
 
     // pub linkid: String,
     // pub status: i32,             // 数字 0
@@ -339,21 +340,19 @@ pub struct FileItem {
     // pub title: String,           // 空串也保留，不用 Option
     // pub photo: String,
     // pub intro: String,
-
     #[serde(rename = "updatedAt")]
-    pub updated_at: String,      // JSON 是字符串 "1796206600"
+    pub updated_at: String, // JSON 是字符串 "1796206600"
 
     // pub owner: String,
-    pub size: String,            // JSON 是字符串 "2144924"
+    pub size: String, // JSON 是字符串 "2144924"
     // pub uploader: String,
     // pub icon: String,            // JSON 是字符串 "9"，不是数字
     // pub preview: String,
     // pub t: String,
+    pub filenu: i32, // 文件是 1, 文件夹是 文件夹下文件的数量
 
-    pub filenu: i32,             // 文件是 1, 文件夹是 文件夹下文件的数量
-
-    // #[serde(default)]            // 防止字段缺失或未来变化
-    // pub share_keys: Vec<serde_json::Value>,
+                     // #[serde(default)]            // 防止字段缺失或未来变化
+                     // pub share_keys: Vec<serde_json::Value>,
 }
 
 pub struct SortDetail;
@@ -380,10 +379,10 @@ impl serde::Serialize for OptionsDetail {
 pub struct ZipPayload<'a> {
     pub ids: [&'a str; 1], // 一般只有一个元素
     pub bid: &'a str,
-    pub pid: &'a str, // 恒为 ""
-    pub name: &'a str, // 恒为 ""
-    pub task_type: &'a str,    // 恒为 "compress_download"
-    pub compress_level: i32,        // 恒为 -1
+    pub pid: &'a str,        // 恒为 ""
+    pub name: &'a str,       // 恒为 ""
+    pub task_type: &'a str,  // 恒为 "compress_download"
+    pub compress_level: i32, // 恒为 -1
 }
 
 #[derive(Deserialize)]
@@ -413,26 +412,26 @@ pub struct ZipResponse {
     #[serde(default)]
     pub code: i32,
     #[serde(default)]
-    pub data: ProcessIdData
+    pub data: ProcessIdData,
 }
 
 #[derive(Default, Deserialize)]
 pub struct ProcessIdData {
-    #[serde(default, rename="processId")]
-    pub process_id: String
+    #[serde(default, rename = "processId")]
+    pub process_id: String,
 }
 
 #[derive(Serialize)]
 pub struct ZipProcessPayload<'a> {
     uid: &'a str,
-    #[serde(rename="processIds")]
+    #[serde(rename = "processIds")]
     process_ids: [&'a str; 1],
 }
 
 #[derive(Serialize)]
 pub struct SignPayload<'a> {
     ufileid: &'a str,
-    #[serde(rename="type")]
+    #[serde(rename = "type")]
     download_type: i32,
 }
 
@@ -594,7 +593,8 @@ impl WssClient {
         })
     }
 
-    async fn post_json<T: Serialize + ?Sized>(&self,
+    async fn post_json<T: Serialize + ?Sized>(
+        &self,
         path: &str,
         body: Option<&T>,
         custom_headers: &[(&str, &str)],
@@ -605,19 +605,16 @@ impl WssClient {
             None => None,
         };
         // println!("Payload: {}", String::from_utf8_lossy(&payload.as_ref().unwrap().clone()));
-        let mut headers: Vec<(&str, &str)> =
-            Vec::with_capacity(custom_headers.len() + 1);
+        let mut headers: Vec<(&str, &str)> = Vec::with_capacity(custom_headers.len() + 1);
         headers.extend_from_slice(custom_headers);
         headers.push((CONTENT_TYPE.as_str(), "application/json"));
-        self.execute_request(Method::POST, path, payload.as_deref(), &headers).await
+        self.execute_request(Method::POST, path, payload.as_deref(), &headers)
+            .await
     }
 
-    async fn get(
-        &self,
-        path: &str,
-        custom_headers: &[(&str, &str)]
-    ) -> Result<Vec<u8>>{
-        self.execute_request(Method::GET, path, None, custom_headers).await
+    async fn get(&self, path: &str, custom_headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+        self.execute_request(Method::GET, path, None, custom_headers)
+            .await
     }
 
     async fn execute_request(
@@ -688,14 +685,10 @@ impl WssClient {
         Ok(bytes.to_vec())
     }
 
-    async fn anonymous_login(&self) -> Result<String>{
+    async fn anonymous_login(&self) -> Result<String> {
         let login_payload = AnonymousLoginPayload { dev_info: "{}" };
         let resp = self
-            .post_json(
-                "/ap/login/anonymous",
-                Some(&login_payload),
-                &[],
-            )
+            .post_json("/ap/login/anonymous", Some(&login_payload), &[])
             .await
             .context("登录失败")?;
         let login_resp: LoginResp = serde_json::from_slice(&resp).unwrap_or(LoginResp {
@@ -706,7 +699,7 @@ impl WssClient {
         if login_resp.code != 0 || login_resp.data.token.is_empty() {
             bail!("登录失败，响应: {}", String::from_utf8_lossy(&resp));
         }
-        
+
         Ok(login_resp.data.token)
     }
 
@@ -774,16 +767,13 @@ impl WssClient {
         // 1. 匿名登录获取 Token
         println!("[步骤 1] 正在请求匿名登录...");
         let token = self.anonymous_login().await?;
-        
+
         println!("会话 Token: {}", token);
         self.token = token;
 
         // 2. 同步服务器时间
         println!("[步骤 2] 正在同步服务器时间...");
-        let resp = self
-            .get("/ag/time", &[])
-            .await
-            .context("获取时间失败")?;
+        let resp = self.get("/ag/time", &[]).await.context("获取时间失败")?;
         let time_resp: TimeResp = serde_json::from_slice(&resp).context("解析服务器时间失败")?;
         let req_time = time_resp.data.time;
         println!("服务器时间戳: {req_time}");
@@ -815,11 +805,7 @@ impl WssClient {
 
         let task_headers = [("A-code", a_code.as_str()), ("Req-Time", req_time.as_str())];
         let resp = self
-            .post_json(
-                "/ap/task/addsend",
-                Some(&task_payload),
-                &task_headers,
-            )
+            .post_json("/ap/task/addsend", Some(&task_payload), &task_headers)
             .await
             .context("任务注册请求失败")?;
 
@@ -916,13 +902,9 @@ impl WssClient {
                     },
                     up_id: &upid_resp.data.up_id,
                 };
-                self.post_json(
-                    "/ap/uploadv2/complete",
-                    Some(&complete_payload),
-                    &[],
-                )
-                .await
-                .context("提交完成状态失败")?;
+                self.post_json("/ap/uploadv2/complete", Some(&complete_payload), &[])
+                    .await
+                    .context("提交完成状态失败")?;
                 println!(">> 文件物理传输完成。");
             }
         }
@@ -935,11 +917,7 @@ impl WssClient {
         for _ in 0..5 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let Ok(resp) = self
-                .post_json(
-                    "/ap/ufile/getprocess",
-                    Some(&process_payload),
-                    &[],
-                )
+                .post_json("/ap/ufile/getprocess", Some(&process_payload), &[])
                 .await
             else {
                 continue;
@@ -987,7 +965,7 @@ impl WssClient {
         })
     }
 
-    pub async fn download_from_social(&mut self, code: &str) -> Result<String>{
+    pub async fn download_from_social(&mut self, code: &str) -> Result<String> {
         // 1. 匿名登录获取 Token
         println!("[步骤 1] 正在请求匿名登录...");
 
@@ -997,15 +975,11 @@ impl WssClient {
 
         // 1.5. 用取件码换 taskid
         println!("[步骤 1.5] 获取 taskid...");
-        let social_token_payload = SocialTokenPayload {
-            token: code,
-        };
-        let resp = self.post_json(
-            "/ap/task/token",
-            Some(&social_token_payload),
-            &[]
-        ).await
-        .context("取件码取件失败")?;
+        let social_token_payload = SocialTokenPayload { token: code };
+        let resp = self
+            .post_json("/ap/task/token", Some(&social_token_payload), &[])
+            .await
+            .context("取件码取件失败")?;
 
         let code_resp: CodeResponse = serde_json::from_slice(&resp).unwrap_or(CodeResponse {
             code: -1,
@@ -1014,16 +988,19 @@ impl WssClient {
 
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if code_resp.code != 0 || code_resp.data.tid.is_empty() {
-            bail!("获取真实取件地址失败，响应: {}", String::from_utf8_lossy(&resp));
+            bail!(
+                "获取真实取件地址失败，响应: {}",
+                String::from_utf8_lossy(&resp)
+            );
         }
 
         let tid = code_resp.data.tid;
         println!("找到取件码 {} 的对应taskid: {}", code, tid);
-        
+
         self.download(&tid, "").await
     }
 
-    pub async fn download_from_code(&mut self, code: &str) -> Result<String>{
+    pub async fn download_from_code(&mut self, code: &str) -> Result<String> {
         // 1. 匿名登录获取 Token
         println!("[步骤 1] 正在请求匿名登录...");
 
@@ -1033,15 +1010,11 @@ impl WssClient {
 
         // 1.5. 用取件码换 taskid
         println!("[步骤 1.5] 获取 taskid...");
-        let code_payload = CodePayload {
-            code: &code
-        };
-        let resp = self.post_json(
-            "/ap/task/use_code",
-            Some(&code_payload),
-            &[]
-        ).await
-        .context("取件码取件失败")?;
+        let code_payload = CodePayload { code: &code };
+        let resp = self
+            .post_json("/ap/task/use_code", Some(&code_payload), &[])
+            .await
+            .context("取件码取件失败")?;
 
         let code_resp: CodeResponse = serde_json::from_slice(&resp).unwrap_or(CodeResponse {
             code: -1,
@@ -1050,12 +1023,15 @@ impl WssClient {
 
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if code_resp.code != 0 || code_resp.data.tid.is_empty() {
-            bail!("获取真实取件地址失败，响应: {}", String::from_utf8_lossy(&resp));
+            bail!(
+                "获取真实取件地址失败，响应: {}",
+                String::from_utf8_lossy(&resp)
+            );
         }
 
         let tid = code_resp.data.tid;
         println!("找到取件码 {} 的对应taskid: {}", code, tid);
-        
+
         self.download(&tid, "").await
     }
 
@@ -1076,22 +1052,28 @@ impl WssClient {
             password: password,
             ufileid: "",
         };
-        let resp = self.post_json(
-            "/ap/task/mgrtask",
-            Some(&mgr_task_payload),
-            &[]
-        ).await.context("获取 mgr_task 信息失败")?;
-        let mgr_task_resp: MgrTaskResponse = serde_json::from_slice(&resp).unwrap_or(MgrTaskResponse {
-            code: -1,
-            data: TaskDetailsData::default(),
-        });
+        let resp = self
+            .post_json("/ap/task/mgrtask", Some(&mgr_task_payload), &[])
+            .await
+            .context("获取 mgr_task 信息失败")?;
+        let mgr_task_resp: MgrTaskResponse =
+            serde_json::from_slice(&resp).unwrap_or(MgrTaskResponse {
+                code: -1,
+                data: TaskDetailsData::default(),
+            });
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if mgr_task_resp.code != 0 || mgr_task_resp.data.boxid.is_empty() {
-            bail!("获取 taskid 具体信息失败，响应: {}", String::from_utf8_lossy(&resp));
+            bail!(
+                "获取 taskid 具体信息失败，响应: {}",
+                String::from_utf8_lossy(&resp)
+            );
         }
         let boxid = mgr_task_resp.data.boxid;
         let mut ufileid = mgr_task_resp.data.ufileid;
-        println!("成功获取到 taskid({}) 对应的 boxid: {}, 和 ufileid: {}", tid, boxid, ufileid);
+        println!(
+            "成功获取到 taskid({}) 对应的 boxid: {}, 和 ufileid: {}",
+            tid, boxid, ufileid
+        );
 
         // 3. 列出文件列表
         println!("[步骤 3] 获取文件列表");
@@ -1103,11 +1085,10 @@ impl WssClient {
             options: OptionsDetail,
             size: 50,
         };
-        let resp = self.post_json(
-            "/ap/ufile/nlist",
-            Some(&n_list_payload),
-            &[]
-        ).await.context("获取文件列表失败")?;
+        let resp = self
+            .post_json("/ap/ufile/nlist", Some(&n_list_payload), &[])
+            .await
+            .context("获取文件列表失败")?;
         let n_list_resp: NListResponse = serde_json::from_slice(&resp).unwrap_or(NListResponse {
             code: -1,
             data: FileListData::default(),
@@ -1116,26 +1097,25 @@ impl WssClient {
         if n_list_resp.code != 0 || n_list_resp.data.file_list.is_empty() {
             bail!("获取文件列表失败，响应: {}", String::from_utf8_lossy(&resp));
         }
-        
+
         let mut download_type = 1;
         let file_list = n_list_resp.data.file_list;
         let mut fname = file_list[0].fname.clone();
         if file_list.len() > 1 {
             // 不是单个文件, 需要先打包成压缩包
             println!("[步骤 3.3] 打包文件");
-            let zip_payload = ZipPayload{
+            let zip_payload = ZipPayload {
                 ids: [&ufileid],
                 bid: &boxid,
                 pid: "",
                 name: "",
-                task_type:  "compress_download",
+                task_type: "compress_download",
                 compress_level: -1,
             };
-            let resp = self.post_json(
-                "/ap/ufile/zip", 
-                Some(&zip_payload), 
-            &[]
-            ).await.context("压缩文件失败")?;
+            let resp = self
+                .post_json("/ap/ufile/zip", Some(&zip_payload), &[])
+                .await
+                .context("压缩文件失败")?;
             let zip_response: ZipResponse = serde_json::from_slice(&resp).unwrap_or(ZipResponse {
                 code: -1,
                 data: ProcessIdData::default(),
@@ -1172,7 +1152,7 @@ impl WssClient {
                     break;
                 }
             }
-            
+
             download_type = 2;
         }
 
@@ -1182,11 +1162,10 @@ impl WssClient {
             ufileid: &ufileid,
             download_type,
         };
-        let resp = self.post_json(
-            "/ap/dl/sign",
-            Some(&sign_payload),
-            &[]
-        ).await.context("获取下载链接失败")?;
+        let resp = self
+            .post_json("/ap/dl/sign", Some(&sign_payload), &[])
+            .await
+            .context("获取下载链接失败")?;
         let sign_resp: SignResponse = serde_json::from_slice(&resp).unwrap_or(SignResponse {
             code: -1,
             data: UrlData::default(),
@@ -1204,7 +1183,13 @@ impl WssClient {
     }
 
     pub async fn dl(&self, url: &str, path: &str) -> Result<()> {
-        let mut resp = self.cos_http.get(url).header(USER_AGENT, USER_AGENT_VALUE).send().await?.error_for_status()?;
+        let mut resp = self
+            .cos_http
+            .get(url)
+            .header(USER_AGENT, USER_AGENT_VALUE)
+            .send()
+            .await?
+            .error_for_status()?;
 
         // 2. 创建文件并使用 BufWriter 减少磁盘写入系统调用
         let file = File::create(path).await?;
@@ -1219,7 +1204,6 @@ impl WssClient {
         writer.flush().await?;
 
         Ok(())
-
     }
 }
 
@@ -1253,7 +1237,6 @@ mod tests {
             r#"{"sender":"张三<&>","remark":"测试","isextension":false,"pwd":"123","expire":"1","recvs":["social","public"],"file_size":1024,"file_count":1,"notSaveTo":false,"trafficStatus":0,"task_traffic_limit":"","downPreCountLimit":0,"notDownload":false,"notPreview":false,"fileDisplay":0}"#
         );
     }
-
 
     #[test]
     fn test_n_list_payload_serialization() {
