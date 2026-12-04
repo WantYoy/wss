@@ -500,10 +500,7 @@ impl WssClient {
             REFERER,
             HeaderValue::from_static("https://www.wenshushu.cn/"),
         );
-        default_headers.insert(
-            ACCEPT_LANGUAGE,
-            HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
-        );
+        default_headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US, en;q=0.9"));
         let mut http_builder = Client::builder()
             .default_headers(default_headers)
             .timeout(Duration::from_secs(30));
