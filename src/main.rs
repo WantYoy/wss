@@ -5,42 +5,69 @@ mod crypto;
 use std::path::PathBuf;
 use std::process;
 
-use anyhow::Result;
-use clap::Parser;
+use anyhow::{Result, bail};
+use clap::{ArgGroup, Parser, Subcommand};
 
-use crate::archive::prepare_upload;
+use crate::archive::{prepare_uploads};
 use crate::client::{UploadItem, UploadOptions, WssClient};
 use crate::crypto::{FileHashes, compute_hashes};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "wss",
-    about = "文叔叔文件/文件夹上传 CLI 工具",
-    after_help = "示例: wss --sender=\"张三\" --remark=\"测试文件\" --pwd=\"123456\" --code ./test.zip"
+    about = "文叔叔 文件/文件夹 上传/下载 CLI 工具",
+    after_help = "示例: wss upload --sender=\"张三\" --remark=\"测试文件\" --pwd=\"123456\" --code ./test.zip"
 )]
 struct Cli {
-    /// 发送者名称 (可空)
-    #[arg(long, default_value = "")]
-    sender: String,
-
-    /// 备注信息 (可空)
-    #[arg(long, default_value = "")]
-    remark: String,
-
-    /// 提取密码 (可空)
-    #[arg(long, default_value = "")]
-    pwd: String,
-
-    /// 获取取件码
-    #[arg(long)]
-    code: bool,
-
     /// 忽略系统代理环境变量 (HTTP_PROXY/HTTPS_PROXY)
-    #[arg(long)]
+    #[arg(long, global=true)]
     no_proxy: bool,
 
-    /// 要上传的文件或文件夹路径
-    path: PathBuf,
+    #[command(subcommand)]
+    command: Commands,
+    
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// 上传文件或文件夹到文叔叔
+    #[command(visible_alias = "up")]
+    Upload {
+        /// 发送者名称 (可空)
+        #[arg(long, default_value = "")]
+        sender: String,
+
+        /// 备注信息 (可空)
+        #[arg(long, default_value = "")]
+        remark: String,
+
+        /// 提取密码 (可空)
+        #[arg(long, default_value = "")]
+        pwd: String,
+
+        /// 获取取件码
+        #[arg(long)]
+        code: bool,
+
+        /// 要上传的文件或文件夹路径（可多个）
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// 下载文叔叔分享的文件
+    #[command(
+        visible_alias = "dl",
+        // 组名 "source"：required(true) 至少一个，multiple(false) 至多一个
+        group = ArgGroup::new("source").required(true).multiple(false),
+    )]
+    Download {
+        /// 分享链接
+        #[arg(group = "source", value_name = "URL")]
+        link: Option<String>,
+
+        /// 取件码
+        #[arg(long, group = "source")]
+        code: Option<String>
+    }
 }
 
 struct HashedEntry {
@@ -53,71 +80,98 @@ struct HashedEntry {
 async fn run() -> Result<()> {
     let cli = Cli::parse();
 
-    let prepared = prepare_upload(&cli.path)?;
-    let mut hashed_entries = Vec::with_capacity(prepared.entries.len());
-    let mut total_size: u64 = 0;
+    match cli.command {
+        Commands::Upload{sender, remark, pwd, code, paths} => {
+            let prepared = prepare_uploads(&paths)?;
+            let mut hashed_entries = Vec::with_capacity(prepared.entries.len());
+            let mut total_size: u64 = 0;
+            for entry in &prepared.entries {
+                if entry.was_compressed {
+                    println!(
+                        "检测到 .apk/.exe 后缀，已使用 zip 压缩: {} -> {}",
+                        entry.original_path.display(),
+                        entry.upload_name
+                    );
+                }
+                let (hashes, file_size) = compute_hashes(&entry.upload_path)?;
+                total_size += file_size;
+                hashed_entries.push(HashedEntry {
+                    upload_name: entry.upload_name.clone(),
+                    upload_path: entry.upload_path.clone(),
+                    file_size,
+                    hashes,
+                });
+            }
 
-    for entry in &prepared.entries {
-        if entry.was_compressed {
-            println!(
-                "检测到 .apk/.exe 后缀，已使用 zip 压缩: {} -> {}",
-                entry.original_path.display(),
-                entry.upload_name
-            );
+            // 摘要打印：单路径保持原样，多路径给汇总
+            if paths.len() == 1 && prepared.is_dir {
+                println!(
+                    "文件夹: {} (文件数: {}, 总大小: {} 字节)",
+                    paths[0].display(),
+                    hashed_entries.len(),
+                    total_size
+                );
+            } else if paths.len() == 1 {
+                if let Some(first) = hashed_entries.first() {
+                    println!("文件: {} (大小: {} 字节)", first.upload_name, first.file_size);
+                }
+            } else {
+                println!(
+                    "共 {} 个路径, {} 个文件, 总大小 {} 字节",
+                    paths.len(),
+                    hashed_entries.len(),
+                    total_size
+                );
+            }
+
+            let items: Vec<UploadItem<'_>> = hashed_entries
+                .iter()
+                .map(|entry| UploadItem {
+                    file_path: &entry.upload_path,
+                    upload_name: &entry.upload_name,
+                    file_size: entry.file_size,
+                    hashes: &entry.hashes,
+                })
+                .collect();
+
+            let mut client = WssClient::new(cli.no_proxy)?;
+            let final_result = client
+                .upload_items(
+                    &items,
+                    UploadOptions {
+                        sender,
+                        remark,
+                        pwd,
+                        fetch_code: code,
+                    },
+                )
+                .await?;
+
+            println!("\n✅ 分发任务已就绪：");
+            println!("🔗 公共链接: {}", final_result.links.public_url);
+            println!("🔗 社交链接: {}", final_result.links.social_url);
+            println!("🔗 管理链接: {}", final_result.links.mgr_url);
+            if let Some(code) = final_result.pickup_code {
+                println!("🔑 取件码: {code}");
+            }
         }
-        let (hashes, file_size) = compute_hashes(&entry.upload_path)?;
-        total_size += file_size;
-        hashed_entries.push(HashedEntry {
-            upload_name: entry.upload_name.clone(),
-            upload_path: entry.upload_path.clone(),
-            file_size,
-            hashes,
-        });
-    }
-
-    if prepared.is_dir {
-        println!(
-            "文件夹: {} (文件数: {}, 总大小: {} 字节)",
-            cli.path.display(),
-            hashed_entries.len(),
-            total_size
-        );
-    } else if let Some(first) = hashed_entries.first() {
-        println!(
-            "文件: {} (大小: {} 字节)",
-            first.upload_name, first.file_size
-        );
-    }
-
-    let items: Vec<UploadItem<'_>> = hashed_entries
-        .iter()
-        .map(|entry| UploadItem {
-            file_path: &entry.upload_path,
-            upload_name: &entry.upload_name,
-            file_size: entry.file_size,
-            hashes: &entry.hashes,
-        })
-        .collect();
-
-    let mut client = WssClient::new(cli.no_proxy)?;
-    let final_result = client
-        .upload_items(
-            &items,
-            UploadOptions {
-                sender: cli.sender,
-                remark: cli.remark,
-                pwd: cli.pwd,
-                fetch_code: cli.code,
-            },
-        )
-        .await?;
-
-    println!("\n✅ 分发任务已就绪：");
-    println!("🔗 公共链接: {}", final_result.links.public_url);
-    println!("🔗 社交链接: {}", final_result.links.social_url);
-    println!("🔗 管理链接: {}", final_result.links.mgr_url);
-    if let Some(code) = final_result.pickup_code {
-        println!("🔑 取件码: {code}");
+        Commands::Download{link, code} => {
+            let mut client = WssClient::new(cli.no_proxy)?;
+            let name = match (link, code) {
+                (Some(link), None) => {
+                    if let Some(id) = link.strip_prefix("https://c.wss.ink/f/") {
+                        client.download(id, "").await?
+                    } else if let Some(id) = link.strip_prefix("https://www.wenshushu.cn/t/") {
+                        client.download_from_social(id).await?
+                    } else {
+                        bail!("链接非法，请重新检查链接: {link}");
+                    }
+                }
+                (None, Some(code)) => client.download_from_code(&code).await?,
+                _ => bail!("必须且只能提供分享链接或取件码之一"),
+            };
+            println!("\n✅ 文件已下载到 {}", name);
+        },
     }
 
     Ok(())
@@ -149,6 +203,7 @@ mod tests {
     fn test_cli_parses_standard_flags_and_code() {
         let cli = Cli::try_parse_from([
             "wss",
+            "upload",
             "--sender",
             "张三",
             "--remark=测试",
@@ -159,16 +214,26 @@ mod tests {
         ])
         .unwrap();
 
-        assert_eq!(cli.sender, "张三");
-        assert_eq!(cli.remark, "测试");
-        assert_eq!(cli.pwd, "123456");
-        assert!(cli.code);
-        assert!(cli.no_proxy);
-        assert_eq!(cli.path, PathBuf::from("./rust"));
+        match cli.command {
+            Commands::Upload { sender, remark, pwd, code, paths } => {
+                assert_eq!(sender, "张三");
+                assert_eq!(remark, "测试");
+                assert_eq!(pwd, "123456");
+                assert!(code);
+                assert!(cli.no_proxy);
+                assert_eq!(paths, vec![PathBuf::from("./rust")]);
+            }
+            Commands::Download{link, code} => {
+                assert_eq!(link.unwrap(), "https://example");
+                assert_eq!(code.unwrap(), "123456");
+            }
+        }
+
+        
     }
 
     #[test]
     fn test_cli_rejects_go_single_dash_flags() {
-        assert!(Cli::try_parse_from(["wss", "-sender=张三", "./app.apk"]).is_err());
+        assert!(Cli::try_parse_from(["wss", "upload", "-sender=张三", "./app.apk"]).is_err());
     }
 }

@@ -93,7 +93,7 @@ fn prepare_single_entry(
     index: usize,
     temp_dir: &mut Option<TempDir>,
 ) -> Result<PreparedEntry> {
-    if !is_apk_or_exe(input_path) {
+    if !is_apk_or_exe(input_path) { // 不是apk/exe, 直接返回上传信息
         return Ok(PreparedEntry {
             upload_path: input_path.to_path_buf(),
             upload_name,
@@ -145,58 +145,63 @@ fn prepare_single_entry(
     })
 }
 
-/// Validates a file or directory and prepares upload entries (zipping `.apk`/`.exe` files).
-pub fn prepare_upload(input_path: &Path) -> Result<PreparedUpload> {
-    let metadata = std::fs::metadata(input_path)
-        .with_context(|| format!("路径不存在或无法访问: {}", input_path.display()))?;
+/// 准备多个路径的上传批次（文件和文件夹可混合）
+pub fn prepare_uploads(input_paths: &[PathBuf]) -> Result<PreparedUpload> {
+    if input_paths.is_empty() {
+        bail!("没有指定任何上传路径");
+    }
 
+    // 所有路径共用一个临时目录，避免多个 TempDir 生命周期混乱
     let mut temp_dir: Option<TempDir> = None;
+    let mut all_entries: Vec<PreparedEntry> = Vec::new();
+    let mut dir_count = 0usize;
 
-    if metadata.is_file() {
-        let orig_name = input_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .with_context(|| format!("无效的文件名: {}", input_path.display()))?
-            .to_string();
-        let entry = prepare_single_entry(input_path, orig_name, 0, &mut temp_dir)?;
-        return Ok(PreparedUpload {
-            entries: vec![entry],
-            is_dir: false,
-            _temp_dir: temp_dir,
-        });
+    for input_path in input_paths {
+        let metadata = std::fs::metadata(input_path)
+            .with_context(|| format!("路径不存在或无法访问: {}", input_path.display()))?;
+
+        if metadata.is_file() {
+            let orig_name = input_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .with_context(|| format!("无效的文件名: {}", input_path.display()))?
+                .to_string();
+            let idx = all_entries.len();
+            all_entries.push(prepare_single_entry(input_path, orig_name, idx, &mut temp_dir)?);
+        } else if metadata.is_dir() {
+            dir_count += 1;
+            let root_name = resolve_dir_name(input_path)?;
+            let mut collected = Vec::new();
+            collect_dir_files(input_path, input_path, &mut collected)?;
+            collected.sort_by(|a, b| a.1.cmp(&b.1));
+
+            if collected.is_empty() {
+                bail!("文件夹为空，不包含任何文件: {}", input_path.display());
+            }
+
+            for (file_path, rel_slash) in collected {
+                let upload_name = format!("{root_name}/{rel_slash}");
+                let idx = all_entries.len();
+                all_entries.push(prepare_single_entry(
+                    &file_path, upload_name, idx, &mut temp_dir,
+                )?);
+            }
+        } else {
+            bail!("路径既不是普通文件也不是文件夹: {}", input_path.display());
+        }
     }
 
-    if metadata.is_dir() {
-        let root_name = resolve_dir_name(input_path)?;
-        let mut collected = Vec::new();
-        collect_dir_files(input_path, input_path, &mut collected)?;
-        collected.sort_by(|a, b| a.1.cmp(&b.1));
-
-        if collected.is_empty() {
-            bail!("文件夹为空，不包含任何文件: {}", input_path.display());
-        }
-
-        let mut entries = Vec::with_capacity(collected.len());
-        for (idx, (file_path, rel_slash)) in collected.into_iter().enumerate() {
-            let upload_name = format!("{root_name}/{rel_slash}");
-            entries.push(prepare_single_entry(
-                &file_path,
-                upload_name,
-                idx,
-                &mut temp_dir,
-            )?);
-        }
-
-        return Ok(PreparedUpload {
-            entries,
-            is_dir: true,
-            _temp_dir: temp_dir,
-        });
-    }
-
-    bail!("路径既不是普通文件也不是文件夹: {}", input_path.display());
+    Ok(PreparedUpload {
+        entries: all_entries,
+        is_dir: dir_count > 0,
+        _temp_dir: temp_dir,
+    })
 }
 
+/// 单路径兼容入口（保留给旧测试/调用方）
+pub fn prepare_upload(input_path: &Path) -> Result<PreparedUpload> {
+    prepare_uploads(std::slice::from_ref(&input_path.to_path_buf()))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
