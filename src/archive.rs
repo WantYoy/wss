@@ -207,10 +207,6 @@ pub fn prepare_uploads(input_paths: &[PathBuf]) -> Result<PreparedUpload> {
     })
 }
 
-/// 单路径兼容入口（保留给旧测试/调用方）
-pub fn prepare_upload(input_path: &Path) -> Result<PreparedUpload> {
-    prepare_uploads(std::slice::from_ref(&input_path.to_path_buf()))
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,8 +234,7 @@ mod tests {
         ] {
             let file_path = dir.path().join(name);
             std::fs::write(&file_path, content).unwrap();
-
-            let prepared = prepare_upload(&file_path).unwrap();
+            let prepared = prepare_uploads(&[file_path.clone()]).unwrap();
             assert!(!prepared.is_dir);
             assert_eq!(prepared.entries.len(), 1);
             let entry = &prepared.entries[0];
@@ -264,7 +259,7 @@ mod tests {
         let file_path = dir.path().join("notes.txt");
         std::fs::write(&file_path, b"plain text").unwrap();
 
-        let prepared = prepare_upload(&file_path).unwrap();
+        let prepared = prepare_uploads(&[file_path.clone()]).unwrap();
         assert!(!prepared.is_dir);
         assert_eq!(prepared.entries.len(), 1);
         assert!(!prepared.entries[0].was_compressed);
@@ -296,7 +291,7 @@ mod tests {
             std::fs::write(rust_dir.join(rel), vec![b'x'; len]).unwrap();
         }
 
-        let prepared = prepare_upload(&rust_dir).unwrap();
+        let prepared = prepare_uploads(&[rust_dir]).unwrap();
         assert!(prepared.is_dir);
         assert_eq!(prepared.entries.len(), 9);
 
@@ -319,7 +314,7 @@ mod tests {
     #[test]
     fn test_prepare_upload_rejects_missing_or_empty_dir() {
         let dir = TempDir::new().unwrap();
-        assert!(prepare_upload(dir.path()).is_err());
-        assert!(prepare_upload(&dir.path().join("missing.apk")).is_err());
+        assert!(prepare_uploads(&[dir.path().to_path_buf()]).is_err());
+        assert!(prepare_uploads(&[dir.path().join("missing.apk")]).is_err());
     }
 }

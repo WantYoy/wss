@@ -297,8 +297,8 @@ pub struct TaskDetailsData {
     pub boxid: String,
     #[serde(default)]
     pub file_count: String,
-    #[serde(default)]
-    pub file_size: String,
+    // #[serde(default)]
+    // pub file_size: String,
 }
 
 #[derive(Serialize)]
@@ -340,19 +340,16 @@ pub struct FileItem {
     // pub title: String,           // 空串也保留，不用 Option
     // pub photo: String,
     // pub intro: String,
-    #[serde(rename = "updatedAt")]
-    pub updated_at: String, // JSON 是字符串 "1796206600"
+    // #[serde(rename = "updatedAt")]
+    // pub updated_at: String, // JSON 是字符串 "1796206600"
 
     // pub owner: String,
-    pub size: String, // JSON 是字符串 "2144924"
+    // pub size: String, // JSON 是字符串 "2144924"
     // pub uploader: String,
     // pub icon: String,            // JSON 是字符串 "9"，不是数字
     // pub preview: String,
     // pub t: String,
     pub filenu: i32, // 文件是 1, 文件夹是 文件夹下文件的数量
-
-                     // #[serde(default)]            // 防止字段缺失或未来变化
-                     // pub share_keys: Vec<serde_json::Value>,
 }
 
 pub struct SortDetail;
@@ -1101,7 +1098,7 @@ impl WssClient {
         let mut download_type = 1;
         let file_list = n_list_resp.data.file_list;
         let mut fname = file_list[0].fname.clone();
-        if file_list.len() > 1 {
+        if mgr_task_resp.data.file_count != "1" || file_list[0].file_type == 2 {
             // 不是单个文件, 需要先打包成压缩包
             println!("[步骤 3.3] 打包文件");
             let zip_payload = ZipPayload {
