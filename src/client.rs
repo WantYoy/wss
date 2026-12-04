@@ -23,11 +23,23 @@ pub const BASE_URL: &str = "https://www.wenshushu.cn";
 pub const USER_AGENT_VALUE: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
 // pub const PROD_HEADER: &str = "com.wenshushu.web.pc";
 
-// #[derive(Debug, Deserialize)]
-// pub struct ApiResponse<T> {
-//     pub code: i32,
-//     pub data: T,
-// }
+#[derive(Deserialize)]
+pub struct ApiResponse<T> {
+    pub code: i32,
+    pub message: String,
+    #[serde(default)]
+    pub data: T,
+}
+
+impl<T: Default> Default for ApiResponse<T> {
+    fn default() -> Self {
+        Self {
+            code: -1,
+            message: String::new(),
+            data: T::default(),
+        }
+    }
+}
 
 /// Strongly ordered payload matching the captured `addsend` JSON field order for A-code signing.
 #[derive(Debug, Serialize)]
@@ -61,40 +73,16 @@ struct AnonymousLoginPayload<'a> {
     dev_info: &'a str,
 }
 
-#[derive(Deserialize)]
-struct LoginResp {
-    #[serde(default)]
-    code: i32,
-    #[serde(default)]
-    data: LoginData,
-}
-
 #[derive(Default, Deserialize)]
 struct LoginData {
     #[serde(default)]
     token: String,
 }
 
-#[derive(Deserialize)]
-struct TimeResp {
-    #[serde(default)]
-    data: TimeData,
-}
-
 #[derive(Default, Deserialize)]
 struct TimeData {
     #[serde(default)]
     time: String,
-}
-
-#[derive(Deserialize)]
-struct TaskResp {
-    #[serde(default)]
-    code: i32,
-    #[serde(default)]
-    message: String,
-    #[serde(default)]
-    data: TaskData,
 }
 
 #[derive(Default, Deserialize)]
@@ -117,12 +105,6 @@ struct UpidPayload<'a> {
     origin_upid: &'a str,
     length: u64,
     count: u32,
-}
-
-#[derive(Deserialize)]
-struct UpidResp {
-    #[serde(default)]
-    data: UpidData,
 }
 
 #[derive(Default, Deserialize)]
@@ -153,12 +135,6 @@ struct FastUf<'a> {
     preid: &'a str,
 }
 
-#[derive(Deserialize)]
-struct FastResp {
-    #[serde(default)]
-    data: FastData,
-}
-
 #[derive(Default, Deserialize)]
 struct FastData {
     #[serde(default)]
@@ -172,12 +148,6 @@ struct PsurlPayload<'a> {
     fsize: u64,
     #[serde(rename = "upId")]
     up_id: &'a str,
-}
-
-#[derive(Deserialize)]
-struct PsurlResp {
-    #[serde(default)]
-    data: PsurlData,
 }
 
 #[derive(Default, Deserialize)]
@@ -207,12 +177,6 @@ struct ProcessPayload<'a> {
     process_id: &'a str,
 }
 
-#[derive(Deserialize)]
-struct ProcessResp {
-    #[serde(default)]
-    data: ProcessData,
-}
-
 #[derive(Default, Deserialize)]
 struct ProcessData {
     #[serde(default)]
@@ -232,12 +196,6 @@ struct CopySendPayload<'a> {
 struct GetCodePayload<'a> {
     tid: &'a str,
     is_create: bool,
-}
-
-#[derive(Deserialize)]
-struct FinalResp {
-    #[serde(default)]
-    data: FinalData,
 }
 
 #[derive(Default, Deserialize)]
@@ -260,14 +218,6 @@ pub struct CodePayload<'a> {
     pub code: &'a str,
 }
 
-#[derive(Deserialize)]
-pub struct CodeResponse {
-    #[serde(default)]
-    pub code: i32,
-    #[serde(default)]
-    pub data: RealTidData,
-}
-
 #[derive(Default, Deserialize)]
 pub struct RealTidData {
     #[serde(default)]
@@ -279,14 +229,6 @@ pub struct MgrTaskPayload<'a> {
     pub tid: &'a str,
     pub password: &'a str,
     pub ufileid: &'a str,
-}
-
-#[derive(Deserialize)]
-pub struct MgrTaskResponse {
-    #[serde(default)]
-    pub code: i32,
-    #[serde(default)]
-    pub data: TaskDetailsData,
 }
 
 #[derive(Default, Deserialize)]
@@ -309,13 +251,6 @@ pub struct NListPayload<'a> {
     pub pid: &'a str,
     pub options: OptionsDetail,
     pub size: i32,
-}
-
-#[derive(Deserialize)]
-pub struct NListResponse {
-    pub code: i32,
-    #[serde(default)]
-    pub data: FileListData,
 }
 
 #[derive(Default, Deserialize)]
@@ -381,12 +316,6 @@ pub struct ZipPayload<'a> {
     pub compress_level: i32, // 恒为 -1
 }
 
-#[derive(Deserialize)]
-struct ZipProcessResp {
-    #[serde(default)]
-    data: ZipProcessData,
-}
-
 #[derive(Default, Deserialize)]
 struct ZipProcessData {
     #[serde(default)]
@@ -401,14 +330,6 @@ struct ZipProcessDataItem {
     rst: String,
     #[serde(default)]
     name: String,
-}
-
-#[derive(Deserialize)]
-pub struct ZipResponse {
-    #[serde(default)]
-    pub code: i32,
-    #[serde(default)]
-    pub data: ProcessIdData,
 }
 
 #[derive(Default, Deserialize)]
@@ -429,14 +350,6 @@ pub struct SignPayload<'a> {
     ufileid: &'a str,
     #[serde(rename = "type")]
     download_type: i32,
-}
-
-#[derive(Deserialize)]
-pub struct SignResponse {
-    #[serde(default)]
-    code: i32,
-    #[serde(default)]
-    data: UrlData,
 }
 
 #[derive(Default, Deserialize)]
@@ -687,10 +600,7 @@ impl WssClient {
             .post_json("/ap/login/anonymous", Some(&login_payload), &[])
             .await
             .context("登录失败")?;
-        let login_resp: LoginResp = serde_json::from_slice(&resp).unwrap_or(LoginResp {
-            code: -1,
-            data: LoginData::default(),
-        });
+        let login_resp: ApiResponse<LoginData> = serde_json::from_slice(&resp).unwrap_or_default();
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if login_resp.code != 0 || login_resp.data.token.is_empty() {
             bail!("登录失败，响应: {}", String::from_utf8_lossy(&resp));
@@ -770,7 +680,8 @@ impl WssClient {
         // 2. 同步服务器时间
         println!("[步骤 2] 正在同步服务器时间...");
         let resp = self.get("/ag/time", &[]).await.context("获取时间失败")?;
-        let time_resp: TimeResp = serde_json::from_slice(&resp).context("解析服务器时间失败")?;
+        let time_resp: ApiResponse<TimeData> =
+            serde_json::from_slice(&resp).context("解析服务器时间失败")?;
         let req_time = time_resp.data.time;
         println!("服务器时间戳: {req_time}");
 
@@ -807,7 +718,8 @@ impl WssClient {
 
         println!("响应: {}", String::from_utf8(resp.clone())?);
 
-        let task_resp: TaskResp = serde_json::from_slice(&resp).context("解析任务响应失败")?;
+        let task_resp: ApiResponse<TaskData> =
+            serde_json::from_slice(&resp).context("解析任务响应失败")?;
         if task_resp.code != 0 {
             bail!("任务创建失败 ({}): {}", task_resp.code, task_resp.message);
         }
@@ -831,7 +743,8 @@ impl WssClient {
             .post_json("/ap/uploadv2/getupid", Some(&upid_payload), &[])
             .await
             .context("获取 upId 失败")?;
-        let upid_resp: UpidResp = serde_json::from_slice(&resp).context("解析 upId 响应失败")?;
+        let upid_resp: ApiResponse<UpidData> =
+            serde_json::from_slice(&resp).context("解析 upId 响应失败")?;
 
         // 5. 逐文件秒传比对与物理直传
         for (idx, item) in items.iter().enumerate() {
@@ -859,9 +772,8 @@ impl WssClient {
                 .post_json("/ap/uploadv2/fast", Some(&fast_payload), &[])
                 .await
                 .context("快传检测出错")?;
-            let fast_resp: FastResp = serde_json::from_slice(&resp).unwrap_or(FastResp {
-                data: FastData::default(),
-            });
+            let fast_resp: ApiResponse<FastData> =
+                serde_json::from_slice(&resp).unwrap_or_default();
             println!("{}", String::from_utf8_lossy(&resp));
 
             if fast_resp.data.status == 1 {
@@ -880,7 +792,7 @@ impl WssClient {
                     .post_json("/ap/uploadv2/psurl", Some(&psurl_payload), &[])
                     .await
                     .context("获取上传 URL 失败")?;
-                let psurl_resp: PsurlResp =
+                let psurl_resp: ApiResponse<PsurlData> =
                     serde_json::from_slice(&resp).context("解析上传 URL 响应失败")?;
 
                 // PUT 传输文件实体
@@ -918,7 +830,7 @@ impl WssClient {
             else {
                 continue;
             };
-            if let Ok(proc_resp) = serde_json::from_slice::<ProcessResp>(&resp)
+            if let Ok(proc_resp) = serde_json::from_slice::<ApiResponse<ProcessData>>(&resp)
                 && (proc_resp.data.pro >= 99 || proc_resp.data.rst == "success")
             {
                 break;
@@ -936,7 +848,7 @@ impl WssClient {
             .post_json("/ap/task/copysend", Some(&confirm_payload), &[])
             .await
             .context("收尾失败")?;
-        let final_resp: FinalResp =
+        let final_resp: ApiResponse<FinalData> =
             serde_json::from_slice(&resp).context("解析最终分享链接失败")?;
 
         // 8. 可选：获取取件码
@@ -977,10 +889,7 @@ impl WssClient {
             .await
             .context("取件码取件失败")?;
 
-        let code_resp: CodeResponse = serde_json::from_slice(&resp).unwrap_or(CodeResponse {
-            code: -1,
-            data: RealTidData::default(),
-        });
+        let code_resp: ApiResponse<RealTidData> = serde_json::from_slice(&resp).unwrap_or_default();
 
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if code_resp.code != 0 || code_resp.data.tid.is_empty() {
@@ -1012,10 +921,7 @@ impl WssClient {
             .await
             .context("取件码取件失败")?;
 
-        let code_resp: CodeResponse = serde_json::from_slice(&resp).unwrap_or(CodeResponse {
-            code: -1,
-            data: RealTidData::default(),
-        });
+        let code_resp: ApiResponse<RealTidData> = serde_json::from_slice(&resp).unwrap_or_default();
 
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if code_resp.code != 0 || code_resp.data.tid.is_empty() {
@@ -1052,11 +958,8 @@ impl WssClient {
             .post_json("/ap/task/mgrtask", Some(&mgr_task_payload), &[])
             .await
             .context("获取 mgr_task 信息失败")?;
-        let mgr_task_resp: MgrTaskResponse =
-            serde_json::from_slice(&resp).unwrap_or(MgrTaskResponse {
-                code: -1,
-                data: TaskDetailsData::default(),
-            });
+        let mgr_task_resp: ApiResponse<TaskDetailsData> =
+            serde_json::from_slice(&resp).unwrap_or_default();
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if mgr_task_resp.code != 0 || mgr_task_resp.data.boxid.is_empty() {
             bail!(
@@ -1085,10 +988,8 @@ impl WssClient {
             .post_json("/ap/ufile/nlist", Some(&n_list_payload), &[])
             .await
             .context("获取文件列表失败")?;
-        let n_list_resp: NListResponse = serde_json::from_slice(&resp).unwrap_or(NListResponse {
-            code: -1,
-            data: FileListData::default(),
-        });
+        let n_list_resp: ApiResponse<FileListData> =
+            serde_json::from_slice(&resp).unwrap_or_default();
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if n_list_resp.code != 0 || n_list_resp.data.file_list.is_empty() {
             bail!("获取文件列表失败，响应: {}", String::from_utf8_lossy(&resp));
@@ -1112,10 +1013,8 @@ impl WssClient {
                 .post_json("/ap/ufile/zip", Some(&zip_payload), &[])
                 .await
                 .context("压缩文件失败")?;
-            let zip_response: ZipResponse = serde_json::from_slice(&resp).unwrap_or(ZipResponse {
-                code: -1,
-                data: ProcessIdData::default(),
-            });
+            let zip_response: ApiResponse<ProcessIdData> =
+                serde_json::from_slice(&resp).unwrap_or_default();
             // println!("响应: {}", String::from_utf8_lossy(&resp));
             if zip_response.code != 0 || zip_response.data.process_id.is_empty() {
                 bail!("打包文件失败，响应: {}", String::from_utf8_lossy(&resp));
@@ -1140,7 +1039,7 @@ impl WssClient {
                 else {
                     continue;
                 };
-                if let Ok(proc_resp) = serde_json::from_slice::<ZipProcessResp>(&resp)
+                if let Ok(proc_resp) = serde_json::from_slice::<ApiResponse<ZipProcessData>>(&resp)
                     && let Some(item) = proc_resp.data.list.into_iter().next()
                     && (item.pro >= 99 || item.rst == "success")
                 {
@@ -1162,10 +1061,7 @@ impl WssClient {
             .post_json("/ap/dl/sign", Some(&sign_payload), &[])
             .await
             .context("获取下载链接失败")?;
-        let sign_resp: SignResponse = serde_json::from_slice(&resp).unwrap_or(SignResponse {
-            code: -1,
-            data: UrlData::default(),
-        });
+        let sign_resp: ApiResponse<UrlData> = serde_json::from_slice(&resp).unwrap_or_default();
         // println!("响应: {}", String::from_utf8_lossy(&resp));
         if sign_resp.code != 0 || sign_resp.data.url.is_empty() {
             bail!("获取下载链接失败，响应: {}", String::from_utf8_lossy(&resp));
