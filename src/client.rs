@@ -892,7 +892,12 @@ impl WssClient {
         })
     }
 
-    pub async fn download_from_social(&mut self, code: &str, password: &str) -> Result<String> {
+    pub async fn download_from_social(
+        &mut self,
+        code: &str,
+        password: &str,
+        output: Option<String>,
+    ) -> Result<String> {
         // 1. 匿名登录获取 Token
         println!("[步骤 1] 正在请求匿名登录...");
 
@@ -921,10 +926,15 @@ impl WssClient {
         let tid = code_resp.data.tid;
         println!("找到取件码 {} 的对应taskid: {}", code, tid);
 
-        self.download(&tid, password).await
+        self.download(&tid, password, output).await
     }
 
-    pub async fn download_from_code(&mut self, code: &str, password: &str) -> Result<String> {
+    pub async fn download_from_code(
+        &mut self,
+        code: &str,
+        password: &str,
+        output: Option<String>,
+    ) -> Result<String> {
         // 1. 匿名登录获取 Token
         println!("[步骤 1] 正在请求匿名登录...");
 
@@ -953,10 +963,15 @@ impl WssClient {
         let tid = code_resp.data.tid;
         println!("找到取件码 {} 的对应taskid: {}", code, tid);
 
-        self.download(&tid, password).await
+        self.download(&tid, password, output).await
     }
 
-    pub async fn download(&mut self, tid: &str, password: &str) -> Result<String> {
+    pub async fn download(
+        &mut self,
+        tid: &str,
+        password: &str,
+        output: Option<String>,
+    ) -> Result<String> {
         if self.token.is_empty() {
             // 1. 匿名登录获取 Token
             println!("[步骤 1] 正在请求匿名登录...");
@@ -1049,7 +1064,7 @@ impl WssClient {
                 process_ids: [&ufileid],
             };
 
-            loop {
+            for _ in 0..10 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Ok(resp) = self
                     .post_json(
@@ -1094,9 +1109,18 @@ impl WssClient {
 
         // 5. 下载文件
         println!("[步骤 5] 下载文件");
-        self.dl(&sign_resp.data.url, &fname).await?;
+        let safe_name = if let Some(p) = output.as_deref() {
+            p
+        } else {
+            Path::new(&fname)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .context("无效的下载文件名")?
+        };
 
-        Ok(fname)
+        self.dl(&sign_resp.data.url, safe_name).await?;
+
+        Ok(safe_name.to_string())
     }
 
     pub async fn dl(&self, url: &str, path: &str) -> Result<()> {

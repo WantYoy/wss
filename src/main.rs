@@ -70,6 +70,10 @@ enum Commands {
         /// 提取密码 (可空)
         #[arg(long, default_value = "")]
         pwd: String,
+
+        /// 下载文件到指定文件
+        #[arg(long)]
+        output: Option<String>,
     },
 }
 
@@ -167,19 +171,24 @@ async fn run() -> Result<()> {
                 println!("🔑 取件码: {code}");
             }
         }
-        Commands::Download { link, code, pwd } => {
+        Commands::Download {
+            link,
+            code,
+            pwd,
+            output,
+        } => {
             let mut client = WssClient::new(cli.no_proxy)?;
             let name = match (link, code) {
                 (Some(link), None) => {
                     if let Some(id) = link.strip_prefix("https://c.wss.ink/f/") {
-                        client.download(id, &pwd).await?
+                        client.download(id, &pwd, output).await?
                     } else if let Some(id) = link.strip_prefix("https://www.wenshushu.cn/t/") {
-                        client.download_from_social(id, &pwd).await?
+                        client.download_from_social(id, &pwd, output).await?
                     } else {
                         bail!("链接非法，请重新检查链接: {link}");
                     }
                 }
-                (None, Some(code)) => client.download_from_code(&code, &pwd).await?,
+                (None, Some(code)) => client.download_from_code(&code, &pwd, output).await?,
                 _ => bail!("必须且只能提供分享链接或取件码之一"),
             };
             println!("\n✅ 文件已下载到 {}", name);
@@ -241,10 +250,16 @@ mod tests {
                 assert!(cli.no_proxy);
                 assert_eq!(paths, vec![PathBuf::from("./rust")]);
             }
-            Commands::Download { link, code, pwd } => {
+            Commands::Download {
+                link,
+                code,
+                pwd,
+                output,
+            } => {
                 assert_eq!(link.unwrap(), "https://example");
                 assert_eq!(code.unwrap(), "123456");
-                assert_eq!(pwd, "123456")
+                assert_eq!(pwd, "123456");
+                assert_eq!(output.unwrap(), "a.txt");
             }
         }
     }
