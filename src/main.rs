@@ -15,6 +15,7 @@ use crate::crypto::{FileHashes, compute_hashes};
 #[derive(Debug, Parser)]
 #[command(
     name = "wss",
+    version,
     about = "文叔叔 文件/文件夹 上传/下载 CLI 工具",
     after_help = "示例: wss upload --sender=\"张三\" --remark=\"测试文件\" --pwd=\"123456\" --code ./test.zip"
 )]
