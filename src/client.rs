@@ -263,7 +263,7 @@ pub struct FileListData {
 
 #[derive(Deserialize)]
 pub struct FileItem {
-    // pub fid: String,
+    pub fid: String,
     #[serde(rename = "type")]
     pub file_type: i32, // 1 是文件, 2 是文件夹
 
@@ -1071,6 +1071,8 @@ impl WssClient {
             }
 
             download_type = 2;
+        } else {
+            ufileid = file_list[0].fid.clone();
         }
 
         // 4. 获取下载链接
@@ -1079,6 +1081,7 @@ impl WssClient {
             ufileid: &ufileid,
             download_type,
         };
+        // println!("Payload: {}", String::from_utf8_lossy(&serde_json::to_vec(&sign_payload)?));
         let resp = self
             .post_json("/ap/dl/sign", Some(&sign_payload), &[])
             .await
