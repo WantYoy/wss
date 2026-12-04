@@ -9,8 +9,8 @@ use bytes::{BufMut, Bytes, BytesMut};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::header::{
-    ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN,
-    REFERER, USER_AGENT,
+    ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, REFERER,
+    USER_AGENT,
 };
 use reqwest::{Body, Client, Method};
 use serde::{Deserialize, Serialize};
@@ -496,7 +496,10 @@ impl WssClient {
         let mut default_headers = HeaderMap::new();
         default_headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
         default_headers.insert(ORIGIN, HeaderValue::from_static(BASE_URL));
-        default_headers.insert(REFERER, HeaderValue::from_static("https://www.wenshushu.cn/"));
+        default_headers.insert(
+            REFERER,
+            HeaderValue::from_static("https://www.wenshushu.cn/"),
+        );
         default_headers.insert(
             ACCEPT_LANGUAGE,
             HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
@@ -532,7 +535,7 @@ impl WssClient {
         custom_headers: &[(&str, &str)],
     ) -> Result<Bytes> {
         // 序列化
-        let payload= match body {
+        let payload = match body {
             Some(b) => Some(serde_json::to_vec(b)?),
             None => None,
         };
@@ -1190,7 +1193,7 @@ mod tests {
 
     #[test]
     fn test_progress_file_body_tracks_bytes_and_size_hint() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap();
