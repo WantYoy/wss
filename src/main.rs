@@ -200,6 +200,14 @@ async fn run() -> Result<()> {
 }
 
 fn main() {
+    // 默认输出 info 级别；运行时加环境变量 RUST_LOG=debug 就能看到所有原始响应！
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
