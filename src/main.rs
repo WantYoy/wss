@@ -5,12 +5,12 @@ mod crypto;
 use std::path::PathBuf;
 use std::process;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Parser, Subcommand};
+use std::fs::File;
 
 use crate::archive::prepare_uploads;
 use crate::client::{UploadItem, UploadOptions, WssClient};
-use crate::crypto::{FileHashes, compute_hashes};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -82,7 +82,6 @@ struct HashedEntry {
     upload_name: String,
     upload_path: PathBuf,
     file_size: u64,
-    hashes: FileHashes,
 }
 
 async fn run() -> Result<()> {
@@ -107,13 +106,18 @@ async fn run() -> Result<()> {
                         entry.upload_name
                     );
                 }
-                let (hashes, file_size) = compute_hashes(&entry.upload_path)?;
+                let file_path = &entry.upload_path;
+                let file = File::open(file_path)
+                    .with_context(|| format!("打开文件失败: {}", file_path.display()))?;
+                let file_size = file
+                    .metadata()
+                    .with_context(|| format!("读取文件信息失败: {}", file_path.display()))?
+                    .len();
                 total_size += file_size;
                 hashed_entries.push(HashedEntry {
                     upload_name: entry.upload_name.clone(),
                     upload_path: entry.upload_path.clone(),
                     file_size,
-                    hashes,
                 });
             }
 
@@ -147,7 +151,6 @@ async fn run() -> Result<()> {
                     file_path: &entry.upload_path,
                     upload_name: &entry.upload_name,
                     file_size: entry.file_size,
-                    hashes: &entry.hashes,
                 })
                 .collect();
 

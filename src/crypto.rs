@@ -1,27 +1,13 @@
-use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
-
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockEncryptMut, KeyIvInit};
 use md5::{Digest as Md5Digest, Md5};
-use sha1::Sha1;
 
 const B58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const BLOCK_SIZE: usize = 256 * 1024;
 
 type DesCbcEnc = cbc::Encryptor<des::Des>;
-
-/// File hashes required by the fast-upload check endpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileHashes {
-    pub cm1: String,
-    pub cm: String,
-    pub cs1: String,
-}
 
 /// Encodes arbitrary bytes using Bitcoin-style Base58 encoding.
 pub fn b58_encode(data: &[u8]) -> String {
@@ -105,43 +91,9 @@ pub fn calc_a_code(raw_body: &[u8], x_token: &str, req_time: &str, ua: &str) -> 
     Ok(BASE64_STANDARD.encode(encrypted))
 }
 
-/// Computes block and full-file hashes (`cm1`, `cm`, `cs1`) and returns file size.
-pub fn compute_hashes(file_path: &Path) -> Result<(FileHashes, u64)> {
-    let mut file =
-        File::open(file_path).with_context(|| format!("打开文件失败: {}", file_path.display()))?;
-    let file_size = file
-        .metadata()
-        .with_context(|| format!("读取文件信息失败: {}", file_path.display()))?
-        .len();
-
-    let mut block_buf = vec![0u8; BLOCK_SIZE];
-    let mut total_read = 0usize;
-    while total_read < BLOCK_SIZE {
-        let n = file.read(&mut block_buf[total_read..])?;
-        if n == 0 {
-            break;
-        }
-        total_read += n;
-    }
-    let block_data = &block_buf[..total_read];
-
-    let cm1 = hex::encode(Md5::digest(block_data));
-    let cm = hex::encode(Sha1::digest(block_data));
-
-    file.seek(SeekFrom::Start(0))?;
-    let mut full_sha1 = Sha1::new();
-    let mut reader = BufReader::new(file);
-    std::io::copy(&mut reader, &mut full_sha1)?;
-    let cs1 = hex::encode(full_sha1.finalize());
-
-    Ok((FileHashes { cm1, cm, cs1 }, file_size))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use tempfile::NamedTempFile;
 
     #[test]
     fn test_b58_encode_matches_go() {
@@ -173,31 +125,5 @@ mod tests {
             calc_a_code(b"{}", "tok123", "1732712345678", ua).unwrap(),
             "yvA/qd/P0Uc10Iqm3FJyGEmYeaX+mlGnkQ7XFa53B2AT+KQOx+5796U1wAsA5U5+"
         );
-    }
-
-    #[test]
-    fn test_compute_hashes_small_and_multiblock() {
-        let mut small = NamedTempFile::new().unwrap();
-        small.write_all(b"hello wenshushu").unwrap();
-        small.flush().unwrap();
-
-        let (hashes, size) = compute_hashes(small.path()).unwrap();
-        assert_eq!(size, 15);
-        assert_eq!(hashes.cm, hashes.cs1);
-        assert_eq!(hashes.cm1, hex::encode(Md5::digest(b"hello wenshushu")));
-
-        let mut large = NamedTempFile::new().unwrap();
-        let data = vec![b'A'; BLOCK_SIZE + 123];
-        large.write_all(&data).unwrap();
-        large.flush().unwrap();
-
-        let (large_hashes, large_size) = compute_hashes(large.path()).unwrap();
-        assert_eq!(large_size as usize, BLOCK_SIZE + 123);
-        assert_ne!(large_hashes.cm, large_hashes.cs1);
-        assert_eq!(
-            large_hashes.cm1,
-            hex::encode(Md5::digest(&data[..BLOCK_SIZE]))
-        );
-        assert_eq!(large_hashes.cs1, hex::encode(Sha1::digest(&data)));
     }
 }

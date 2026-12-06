@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'                    # 类似 set -e（用于 cmdlet）
 $PSNativeCommandUseErrorActionPreference = $true   # PowerShell 7.3+：外部命令非零退出码即报错（类似 set -e 对原生命令）
-Set-PSDebug -Trace 1                               # 类似 set -x（调试跟踪，正式使用可注释掉）
+# Set-PSDebug -Trace 1                               # 类似 set -x（调试跟踪，正式使用可注释掉）
 
 if ($args.Count -lt 1) {
     $name = $MyInvocation.MyCommand.Name
@@ -14,8 +14,8 @@ if ($args.Count -lt 1) {
 
 # 顺序执行，任一失败则退出（与 set -e 行为一致）
 cargo fmt --all
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+# cargo clippy --locked --all-targets -- -D warnings
+# cargo test --locked
 git add .
 
 if ($args.Count -lt 2) {

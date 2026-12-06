@@ -1,4 +1,3 @@
-use core::str;
 use std::io::SeekFrom;
 use std::path::Path;
 use std::pin::Pin;
@@ -19,7 +18,7 @@ use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter, ReadBuf};
 use tokio::task::JoinSet;
 
-use crate::crypto::{FileHashes, calc_a_code};
+use crate::crypto::calc_a_code;
 
 pub const BASE_URL: &str = "https://www.wenshushu.cn";
 pub const USER_AGENT_VALUE: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
@@ -112,34 +111,6 @@ struct UpidPayload<'a> {
 struct UpidData {
     #[serde(rename = "upId", default)]
     up_id: String,
-}
-
-#[derive(Serialize)]
-struct FastPayload<'a> {
-    hash: FastHash<'a>,
-    uf: FastUf<'a>,
-    #[serde(rename = "upId")]
-    up_id: &'a str,
-}
-
-#[derive(Serialize)]
-struct FastHash<'a> {
-    cm1: &'a str,
-    cs1: &'a str,
-    cm: &'a str,
-}
-
-#[derive(Serialize)]
-struct FastUf<'a> {
-    name: &'a str,
-    boxid: &'a str,
-    preid: &'a str,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct FastData {
-    #[serde(default)]
-    status: i32,
 }
 
 #[derive(Serialize)]
@@ -269,25 +240,7 @@ pub struct FileItem {
     pub fid: String,
     #[serde(rename = "type")]
     pub file_type: i32, // 1 是文件, 2 是文件夹
-
-    // pub linkid: String,
-    // pub status: i32,             // 数字 0
-    // pub bid: String,
-    // pub pid: String,
-    // pub pin: i32,                // 数字 0
     pub fname: String,
-    // pub title: String,           // 空串也保留，不用 Option
-    // pub photo: String,
-    // pub intro: String,
-    // #[serde(rename = "updatedAt")]
-    // pub updated_at: String, // JSON 是字符串 "1796206600"
-
-    // pub owner: String,
-    // pub size: String, // JSON 是字符串 "2144924"
-    // pub uploader: String,
-    // pub icon: String,            // JSON 是字符串 "9"，不是数字
-    // pub preview: String,
-    // pub t: String,
     // pub filenu: i32, // 文件是 1, 文件夹是 文件夹下文件的数量
 }
 
@@ -374,7 +327,6 @@ pub struct UploadItem<'a> {
     pub file_path: &'a Path,
     pub upload_name: &'a str,
     pub file_size: u64,
-    pub hashes: &'a FileHashes,
 }
 
 /// Options for creating a Wenshushu send task.
@@ -453,7 +405,12 @@ impl<R: AsyncRead + Unpin> HttpBody for ProgressFileBody<R> {
             Poll::Ready(Ok(())) => {
                 let n = read_buf.filled().len();
                 if n == 0 {
-                    this.remaining = 0;
+                    if this.remaining > 0 {
+                        return Poll::Ready(Some(Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            format!("文件读取提前结束，尚余 {} 字节", this.remaining),
+                        ))));
+                    }
                     Poll::Ready(None)
                 } else {
                     // SAFETY: `poll_read` 已保证将前 `n` 字节初始化完毕
@@ -487,31 +444,39 @@ pub struct WssClient {
 
 impl WssClient {
     pub fn new(no_proxy: bool) -> Result<Self> {
-        let mut default_headers = HeaderMap::new();
-        default_headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
-        default_headers.insert(ORIGIN, HeaderValue::from_static(BASE_URL));
-        default_headers.insert(
-            REFERER,
-            HeaderValue::from_static("https://www.wenshushu.cn/"),
-        );
-        default_headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US, en;q=0.9"));
-        let mut http_builder = Client::builder()
-            .default_headers(default_headers)
-            .timeout(Duration::from_secs(30));
+        let mut http_builder = Client::builder().timeout(Duration::from_secs(30));
+
         let mut cos_builder = Client::builder()
-            // .http1_only()
-            // .http2_adaptive_window(true)
+            .http1_only()
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_mins(60));
+            .read_timeout(Duration::from_secs(60));
 
         if no_proxy {
             http_builder = http_builder.no_proxy();
             cos_builder = cos_builder.no_proxy();
         }
 
-        let http = http_builder.build().context("初始化 HTTP 客户端失败")?;
-        let cos_http = cos_builder.build().context("初始化 COS 上传客户端失败")?;
+        let mut default_headers = HeaderMap::new();
+        default_headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
+
+        let cos_http = cos_builder
+            .default_headers(default_headers.clone())
+            .build()
+            .context("初始化 COS 上传客户端失败")?;
+
+        default_headers.insert(ORIGIN, HeaderValue::from_static(BASE_URL));
+        default_headers.insert(
+            REFERER,
+            HeaderValue::from_static("https://www.wenshushu.cn/"),
+        );
+        default_headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US, en;q=0.9"));
+
+        let http = http_builder
+            .default_headers(default_headers)
+            .build()
+            .context("初始化 HTTP 客户端失败")?;
+
         Ok(Self {
             http,
             cos_http,
@@ -527,10 +492,9 @@ impl WssClient {
     ) -> Result<Bytes> {
         // 序列化
         let payload = serde_json::to_vec(body)?;
-        // println!("Payload: {}", String::from_utf8_lossy(&payload));
+        tracing::debug!("Payload: {}", String::from_utf8_lossy(&payload));
         let mut headers: Vec<(&str, &str)> = Vec::with_capacity(custom_headers.len() + 1);
         headers.extend_from_slice(custom_headers);
-        headers.push((CONTENT_TYPE.as_str(), "application/json"));
         self.execute_request(Method::POST, path, Some(payload), &headers)
             .await
     }
@@ -607,7 +571,7 @@ impl WssClient {
         }
 
         if let Some(bytes) = body {
-            req = req.body(bytes);
+            req = req.header(CONTENT_TYPE, "application/json").body(bytes);
         }
 
         let resp = req
@@ -633,7 +597,8 @@ impl WssClient {
         Ok(bytes)
     }
 
-    async fn anonymous_login(&self) -> Result<String> {
+    async fn anonymous_login(&mut self) -> Result<()> {
+        tracing::info!("正在请求匿名登录...");
         let login_payload = AnonymousLoginPayload { dev_info: "{}" };
         let login_data: LoginData = self
             .post_api("/ap/login/anonymous", &login_payload, &[])
@@ -642,8 +607,9 @@ impl WssClient {
         if login_data.token.is_empty() {
             bail!("登录失败，响应: {:?}", login_data);
         }
-
-        Ok(login_data.token)
+        tracing::debug!("会话 Token: {}", login_data.token);
+        self.token = login_data.token;
+        Ok(())
     }
 
     async fn upload_part_to_cos(
@@ -672,7 +638,6 @@ impl WssClient {
             .put(upload_url)
             .header(CONTENT_LENGTH, part_size)
             .header(CONTENT_TYPE, "binary/octet-stream")
-            .header(USER_AGENT, USER_AGENT_VALUE)
             .body(body)
             .send()
             .await
@@ -720,14 +685,10 @@ impl WssClient {
         let file_count = u32::try_from(items.len()).context("文件数量超出范围")?;
 
         // 1. 匿名登录获取 Token
-        tracing::info!(step = 1, "正在请求匿名登录...");
-        let token = self.anonymous_login().await?;
-
-        tracing::info!("会话 Token: {}", token);
-        self.token = token;
+        self.anonymous_login().await?;
 
         // 2. 同步服务器时间
-        tracing::info!(step = 2, "正在同步服务器时间...");
+        tracing::info!("正在同步服务器时间...");
         let time_data: TimeData = self
             .get_api("/ag/time", &[])
             .await
@@ -736,7 +697,7 @@ impl WssClient {
         tracing::info!("服务器时间戳: {req_time}");
 
         // 3. 构建严格保序的 Payload 并执行 A-code 签名
-        tracing::info!(step = 3, "动态计算 A-code 并提交发送任务...");
+        tracing::info!("动态计算 A-code 并提交发送任务...");
         let task_payload = TaskPayload {
             sender: &opts.sender,
             remark: &opts.remark,
@@ -769,7 +730,7 @@ impl WssClient {
         tracing::info!("任务创建成功: TID={}, BID={}", task_data.tid, task_data.bid);
 
         // 4. 获取 UpId
-        tracing::info!(step = 4, "获取 Session upId...");
+        tracing::info!("获取 Session upId...");
         let upid_payload = UpidPayload {
             preid: &task_data.ufileid,
             boxid: &task_data.bid,
@@ -784,159 +745,125 @@ impl WssClient {
             .await
             .context("获取 upId 失败")?;
 
-        // 5. 逐文件秒传比对与物理直传
-        for (idx, item) in items.iter().enumerate() {
-            tracing::info!(
-                step = 5,
-                "({}/{}) 校验快传(秒传): {}",
-                idx + 1,
-                items.len(),
-                item.upload_name
-            );
-            let fast_payload = FastPayload {
-                hash: FastHash {
-                    cm1: &item.hashes.cm1,
-                    cs1: &item.hashes.cs1,
-                    cm: &item.hashes.cm,
-                },
-                uf: FastUf {
-                    name: item.upload_name,
+        // 5. 上传文件
+        for item in items {
+            tracing::info!(">> 未命中秒传，开始执行物理直传...");
+            let is_part = item.file_size > PART_SIZE;
+
+            if is_part {
+                let total_parts = item.file_size.div_ceil(PART_SIZE) as usize;
+                tracing::info!(
+                    ">> 文件大小超过 2MB ({} 字节)，启用分片并发上传（共 {} 片）...",
+                    item.file_size,
+                    total_parts
+                );
+
+                let bar = create_progress_bar(item.file_size);
+                let mut join_set = JoinSet::new();
+
+                for idx in 0..total_parts {
+                    if join_set.len() >= MAX_CONCURRENT_PARTS {
+                        match join_set.join_next().await {
+                            Some(Ok(Ok(()))) => {}
+                            Some(Ok(Err(err))) => {
+                                bar.abandon();
+                                return Err(err);
+                            }
+                            Some(Err(join_err)) => {
+                                bar.abandon();
+                                return Err(join_err).context("分片上传任务异常终止");
+                            }
+                            None => {}
+                        }
+                    }
+
+                    let part_nu = idx + 1;
+                    let offset = (idx as u64) * PART_SIZE;
+                    let part_size = PART_SIZE.min(item.file_size - offset);
+
+                    let client = self.clone();
+                    let file_path = item.file_path.to_path_buf();
+                    let upload_name = item.upload_name.to_string();
+                    let up_id = upid_data.up_id.clone();
+                    let part_bar = bar.clone();
+
+                    join_set.spawn(async move {
+                        let psurl_payload = PsurlPayload {
+                            ispart: true,
+                            fname: &upload_name,
+                            partnu: Some(part_nu),
+                            fsize: part_size,
+                            up_id: &up_id,
+                        };
+                        let psurl_data: PsurlData = client
+                            .post_api("/ap/uploadv2/psurl", &psurl_payload, &[])
+                            .await
+                            .with_context(|| format!("获取分片 {part_nu} 上传 URL 失败"))?;
+
+                        client
+                            .upload_part_to_cos(
+                                &psurl_data.url,
+                                &file_path,
+                                offset,
+                                part_size,
+                                part_bar,
+                            )
+                            .await
+                            .with_context(|| format!("传输分片 {part_nu} 至 COS 失败"))?;
+
+                        Ok(())
+                    });
+                }
+
+                while let Some(res) = join_set.join_next().await {
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            bar.abandon();
+                            return Err(err);
+                        }
+                        Err(join_err) => {
+                            bar.abandon();
+                            return Err(join_err).context("分片上传任务异常终止");
+                        }
+                    }
+                }
+
+                bar.finish();
+            } else {
+                // 申请预签名链接
+                let psurl_payload = PsurlPayload {
+                    ispart: false,
+                    fname: item.upload_name,
+                    partnu: None,
+                    fsize: item.file_size,
+                    up_id: &upid_data.up_id,
+                };
+                let psurl_data: PsurlData = self
+                    .post_api("/ap/uploadv2/psurl", &psurl_payload, &[])
+                    .await
+                    .context("获取上传 URL 失败")?;
+
+                // PUT 传输文件实体
+                self.upload_to_cos(&psurl_data.url, item.file_path, item.file_size)
+                    .await
+                    .context("传输文件实体至 COS 失败")?;
+            }
+
+            // 完成提交
+            let complete_payload = CompletePayload {
+                ispart: is_part,
+                fname: item.upload_name,
+                location: CompleteLocation {
                     boxid: &task_data.bid,
                     preid: &task_data.ufileid,
                 },
                 up_id: &upid_data.up_id,
             };
-
-            let fast_data: FastData = self
-                .post_api("/ap/uploadv2/fast", &fast_payload, &[])
-                .await
-                .context("快传检测出错")?;
-
-            if fast_data.status == 1 {
-                tracing::info!(">> 命中秒传，跳过实体物理传输。");
-            } else {
-                tracing::info!(">> 未命中秒传，开始执行物理直传...");
-                let is_part = item.file_size > PART_SIZE;
-
-                if is_part {
-                    let total_parts = item.file_size.div_ceil(PART_SIZE) as usize;
-                    tracing::info!(
-                        ">> 文件大小超过 2MB ({} 字节)，启用分片并发上传（共 {} 片）...",
-                        item.file_size,
-                        total_parts
-                    );
-
-                    let bar = create_progress_bar(item.file_size);
-                    let mut join_set = JoinSet::new();
-
-                    for idx in 0..total_parts {
-                        if join_set.len() >= MAX_CONCURRENT_PARTS {
-                            match join_set.join_next().await {
-                                Some(Ok(Ok(()))) => {}
-                                Some(Ok(Err(err))) => {
-                                    bar.abandon();
-                                    return Err(err);
-                                }
-                                Some(Err(join_err)) => {
-                                    bar.abandon();
-                                    return Err(join_err).context("分片上传任务异常终止");
-                                }
-                                None => {}
-                            }
-                        }
-
-                        let part_nu = idx + 1;
-                        let offset = (idx as u64) * PART_SIZE;
-                        let part_size = PART_SIZE.min(item.file_size - offset);
-
-                        let client = self.clone();
-                        let file_path = item.file_path.to_path_buf();
-                        let upload_name = item.upload_name.to_string();
-                        let up_id = upid_data.up_id.clone();
-                        let part_bar = bar.clone();
-
-                        join_set.spawn(async move {
-                            let psurl_payload = PsurlPayload {
-                                ispart: true,
-                                fname: &upload_name,
-                                partnu: Some(part_nu),
-                                fsize: part_size,
-                                up_id: &up_id,
-                            };
-                            let psurl_data: PsurlData = client
-                                .post_api("/ap/uploadv2/psurl", &psurl_payload, &[])
-                                .await
-                                .with_context(|| format!("获取分片 {part_nu} 上传 URL 失败"))?;
-
-                            client
-                                .upload_part_to_cos(
-                                    &psurl_data.url,
-                                    &file_path,
-                                    offset,
-                                    part_size,
-                                    part_bar,
-                                )
-                                .await
-                                .with_context(|| format!("传输分片 {part_nu} 至 COS 失败"))?;
-
-                            Ok(())
-                        });
-                    }
-
-                    while let Some(res) = join_set.join_next().await {
-                        match res {
-                            Ok(Ok(())) => {}
-                            Ok(Err(err)) => {
-                                bar.abandon();
-                                return Err(err);
-                            }
-                            Err(join_err) => {
-                                bar.abandon();
-                                return Err(join_err).context("分片上传任务异常终止");
-                            }
-                        }
-                    }
-
-                    bar.finish();
-                } else {
-                    // 申请预签名链接
-                    let psurl_payload = PsurlPayload {
-                        ispart: false,
-                        fname: item.upload_name,
-                        partnu: None,
-                        fsize: item.file_size,
-                        up_id: &upid_data.up_id,
-                    };
-                    let psurl_data: PsurlData = self
-                        .post_api("/ap/uploadv2/psurl", &psurl_payload, &[])
-                        .await
-                        .context("获取上传 URL 失败")?;
-
-                    // PUT 传输文件实体
-                    self.upload_to_cos(&psurl_data.url, item.file_path, item.file_size)
-                        .await
-                        .context("传输文件实体至 COS 失败")?;
-                }
-
-                // 完成提交
-                let complete_payload = CompletePayload {
-                    ispart: is_part,
-                    fname: item.upload_name,
-                    location: CompleteLocation {
-                        boxid: &task_data.bid,
-                        preid: &task_data.ufileid,
-                    },
-                    up_id: &upid_data.up_id,
-                };
-                self.post_api::<CompletePayload, serde_json::Value>(
-                    "/ap/uploadv2/complete",
-                    &complete_payload,
-                    &[],
-                )
+            self.post_api::<_, serde_json::Value>("/ap/uploadv2/complete", &complete_payload, &[])
                 .await
                 .context("提交完成状态失败")?;
-                tracing::info!(">> 文件物理传输完成。");
-            }
+            tracing::info!(">> 文件物理传输完成。");
         }
 
         // 6. 状态轮询确认
@@ -1002,14 +929,10 @@ impl WssClient {
         output: Option<String>,
     ) -> Result<String> {
         // 1. 匿名登录获取 Token
-        tracing::info!(step = 1, "正在请求匿名登录...");
-
-        let token = self.anonymous_login().await?;
-        tracing::info!("会话 Token: {}", token);
-        self.token = token;
+        self.anonymous_login().await?;
 
         // 1.5. 用取件码换 taskid
-        tracing::info!(step = 1.5, "获取 taskid...");
+        tracing::info!("获取 taskid...");
         let social_token_payload = SocialTokenPayload { token: code };
         let tid_data: RealTidData = self
             .post_api("/ap/task/token", &social_token_payload, &[])
@@ -1017,7 +940,7 @@ impl WssClient {
             .context("取件码取件失败")?;
 
         let tid = tid_data.tid;
-        tracing::info!("找到取件码 {} 的对应taskid: {}", code, tid);
+        tracing::info!("找到 taskid: {}", tid);
 
         self.download(&tid, password, output).await
     }
@@ -1029,14 +952,10 @@ impl WssClient {
         output: Option<String>,
     ) -> Result<String> {
         // 1. 匿名登录获取 Token
-        tracing::info!(step = 1, "正在请求匿名登录...");
-
-        let token = self.anonymous_login().await?;
-        tracing::info!("会话 Token: {}", token);
-        self.token = token;
+        self.anonymous_login().await?;
 
         // 1.5. 用取件码换 taskid
-        tracing::info!(step = 1.5, "获取 taskid...");
+        tracing::info!("获取 taskid...");
         let code_payload = CodePayload { code };
         let tid_data: RealTidData = self
             .post_api("/ap/task/use_code", &code_payload, &[])
@@ -1044,7 +963,7 @@ impl WssClient {
             .context("取件码取件失败")?;
 
         let tid = tid_data.tid;
-        tracing::info!("找到取件码 {} 的对应taskid: {}", code, tid);
+        tracing::info!("找到 taskid: {}", tid);
 
         self.download(&tid, password, output).await
     }
@@ -1057,14 +976,12 @@ impl WssClient {
     ) -> Result<String> {
         if self.token.is_empty() {
             // 1. 匿名登录获取 Token
-            tracing::info!(step = 1, "正在请求匿名登录...");
-            let token = self.anonymous_login().await?;
-            tracing::info!("会话 Token: {}", token);
-            self.token = token;
+            tracing::info!("正在请求匿名登录...");
+            self.anonymous_login().await?;
         }
 
         // 2. 获取 task 详细信息
-        tracing::info!(step = 2, "正在获取 {} 具体信息...", tid);
+        tracing::info!("正在获取 {} 具体信息...", tid);
         let mgr_task_payload = MgrTaskPayload {
             tid,
             password,
@@ -1087,7 +1004,7 @@ impl WssClient {
         );
 
         // 3. 列出文件列表
-        tracing::info!(step = 3, "获取文件列表");
+        tracing::info!("获取文件列表");
         let n_list_payload = NListPayload {
             start: 0,
             sort: SortDetail,
@@ -1106,10 +1023,10 @@ impl WssClient {
 
         let mut download_type = 1;
         let file_list = file_list_data.file_list;
-        let mut fname = file_list[0].fname.clone();
+        let mut fname = None;
         if mgr_task_data.file_count != "1" || file_list[0].file_type == 2 {
             // 不是单个文件, 需要先打包成压缩包
-            tracing::info!(step = 3.3, "打包文件");
+            tracing::info!("正在打包文件...");
             let zip_payload = ZipPayload {
                 ids: [&ufileid],
                 bid: &boxid,
@@ -1127,13 +1044,13 @@ impl WssClient {
             }
 
             ufileid = processid_data.process_id;
-            tracing::info!(step = 3.6, "轮询查询打包进度");
+            tracing::info!("查询打包进度中...");
             let zip_process_payload = ZipProcessPayload {
                 uid: &self.token[4..],
                 process_ids: [&ufileid],
             };
 
-            for _ in 0..10 {
+            for _ in 0..30 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Ok(zip_process_data) = self
                     .post_api::<ZipProcessPayload, ZipProcessData>(
@@ -1148,7 +1065,7 @@ impl WssClient {
                 if let Some(item) = zip_process_data.list.into_iter().next()
                     && (item.pro >= 99 || item.rst == "success")
                 {
-                    fname = item.name; // 直接移动所有权
+                    fname = Some(item.name);
                     break;
                 }
             }
@@ -1156,10 +1073,11 @@ impl WssClient {
             download_type = 2;
         } else {
             ufileid = file_list[0].fid.clone();
+            fname = Some(file_list[0].fname.clone());
         }
 
         // 4. 获取下载链接
-        tracing::info!(step = 4, "获取下载链接");
+        tracing::info!("获取下载链接");
         let sign_payload = SignPayload {
             ufileid: &ufileid,
             download_type,
@@ -1174,14 +1092,15 @@ impl WssClient {
         }
 
         // 5. 下载文件
-        tracing::info!(step = 5, "下载文件");
-        let safe_name = if let Some(p) = output.as_deref() {
-            p
-        } else {
-            Path::new(&fname)
+        tracing::info!("开始下载文件");
+
+        let safe_name = match (output.as_deref(), fname.as_deref()) {
+            (Some(p), _) => p,
+            (None, Some(name)) => Path::new(name)
                 .file_name()
                 .and_then(|s| s.to_str())
-                .context("无效的下载文件名")?
+                .context("无效的下载文件名")?,
+            (None, None) => bail!("无法确定下载文件名"),
         };
 
         self.dl(&sign_data.url, safe_name).await?;
@@ -1190,13 +1109,7 @@ impl WssClient {
     }
 
     pub async fn dl(&self, url: &str, path: &str) -> Result<()> {
-        let mut resp = self
-            .cos_http
-            .get(url)
-            .header(USER_AGENT, USER_AGENT_VALUE)
-            .send()
-            .await?
-            .error_for_status()?;
+        let mut resp = self.cos_http.get(url).send().await?.error_for_status()?;
 
         // 2. 创建文件并使用 BufWriter 减少磁盘写入系统调用
         let file = File::create(path).await?;
