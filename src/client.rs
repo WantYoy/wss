@@ -968,7 +968,7 @@ impl WssClient {
         }
 
         // 6. 状态轮询确认
-        tracing::info!(step = 6, "查询任务同步状态...");
+        tracing::info!("查询任务同步状态...");
         let process_payload = ProcessPayload {
             process_id: &upid_data.up_id,
         };
@@ -990,7 +990,7 @@ impl WssClient {
         }
 
         // 7. 终结任务并获取最终链接
-        tracing::info!(step = 7, "提取分发与管理链接...");
+        tracing::info!("提取分发与管理链接...");
         let confirm_payload = CopySendPayload {
             tid: &task_data.tid,
             bid: &task_data.bid,
@@ -1003,7 +1003,7 @@ impl WssClient {
 
         // 8. 可选：获取取件码
         let pickup_code = if opts.fetch_code {
-            tracing::info!(step = 8, "正在获取取件码...");
+            tracing::info!("正在获取取件码...");
             let code_payload = GetCodePayload {
                 tid: &task_data.tid,
                 is_create: true,
