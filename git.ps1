@@ -1,30 +1,41 @@
-#!/usr/bin/env pwsh
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'                    # 类似 set -e（用于 cmdlet）
-$PSNativeCommandUseErrorActionPreference = $true   # PowerShell 7.3+：外部命令非零退出码即报错（类似 set -e 对原生命令）
-# Set-PSDebug -Trace 1                               # 类似 set -x（调试跟踪，正式使用可注释掉）
+#Requires -Version 5.1
+Set-StrictMode -Version Latest          # 对应 set -u（访问未定义变量报错）
+$ErrorActionPreference = "Stop"         # 对应 set -e（PowerShell 命令出错即终止）
 
 if ($args.Count -lt 1) {
-    $name = $MyInvocation.MyCommand.Name
-    [Console]::Error.WriteLine(
-        "用法:`n  $name v1.0.0 `"修复若干bug`"`n  $name `"修复bug`""
-    )
+    $scriptName = if ($MyInvocation.MyCommand) { $MyInvocation.MyCommand.Name } else { "script.ps1" }
+    [Console]::Error.WriteLine("用法:")
+    [Console]::Error.WriteLine("$scriptName v1.0.0 `"修复若干bug`"")
+    [Console]::Error.WriteLine("$scriptName `"修复bug`"")
     exit 1
 }
+# 封装外部命令执行：实现类似 set -x 的打印效果，并检查退出码（PS 不会默认因外部命令非 0 退出码而中止）
+function Invoke-Cmd {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Exe,
+        [string[]]$CmdArgs = @()
+    )
+    Write-Host "+ $Exe $($CmdArgs -join ' ')"
+    $global:LASTEXITCODE = 0
+    & $Exe @CmdArgs
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
 
-# 顺序执行，任一失败则退出（与 set -e 行为一致）
-cargo fmt --all
-# cargo clippy --locked --all-targets -- -D warnings
-# cargo test --locked
-git add .
+Invoke-Cmd "cargo" @("fmt", "--all")
+# Invoke-Cmd "cargo" @("clippy", "--locked", "--all-targets", "--", "-D", "warnings")
+# Invoke-Cmd "cargo" @("test", "--locked")
+Invoke-Cmd "git" @("add", ".")
 
 if ($args.Count -lt 2) {
-    git commit -m $args[0]
-    git push
+    Invoke-Cmd "git" @("commit", "-m", $args[0])
+    Invoke-Cmd "git" @("push")
     exit 0
 }
 
-git commit -m $args[1]
-git tag $args[0] -m $args[1]
-git push origin
-git push origin $args[0]
+Invoke-Cmd "git" @("commit", "-m", $args[1])
+Invoke-Cmd "git" @("tag", $args[0], "-m", $args[1])
+Invoke-Cmd "git" @("push", "origin")
+Invoke-Cmd "git" @("push", "origin", $args[0])
