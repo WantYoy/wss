@@ -1,3 +1,7 @@
+[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding           = [System.Text.Encoding]::UTF8
+
 #Requires -Version 5.1
 Set-StrictMode -Version Latest          # 对应 set -u（访问未定义变量报错）
 $ErrorActionPreference = "Stop"         # 对应 set -e（PowerShell 命令出错即终止）
