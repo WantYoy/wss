@@ -1,6 +1,8 @@
 use std::io::SeekFrom;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
@@ -362,16 +364,18 @@ struct ProgressFileBody<R> {
     reader: R,
     remaining: u64,
     bar: ProgressBar,
+    attempt_sent: Arc<AtomicU64>,
     buf: BytesMut,
 }
 
 impl<R> ProgressFileBody<R> {
-    fn new(reader: R, file_size: u64, bar: ProgressBar) -> Self {
+    fn new(reader: R, file_size: u64, bar: ProgressBar, attempt_sent: Arc<AtomicU64>) -> Self {
         let initial_cap = (UPLOAD_CHUNK_SIZE as u64).min(file_size) as usize;
         Self {
             reader,
             remaining: file_size,
             bar,
+            attempt_sent,
             buf: BytesMut::with_capacity(initial_cap),
         }
     }
@@ -418,6 +422,7 @@ impl<R: AsyncRead + Unpin> HttpBody for ProgressFileBody<R> {
                     let data = this.buf.split().freeze();
                     let n_u64 = n as u64;
                     this.remaining = this.remaining.saturating_sub(n_u64);
+                    this.attempt_sent.fetch_add(n_u64, Ordering::Relaxed);
                     this.bar.inc(n_u64);
                     Poll::Ready(Some(Ok(Frame::data(data))))
                 }
@@ -431,6 +436,21 @@ impl<R: AsyncRead + Unpin> HttpBody for ProgressFileBody<R> {
 
     fn is_end_stream(&self) -> bool {
         self.remaining == 0
+    }
+}
+
+enum PartAttemptError {
+    RetrySameUrl(anyhow::Error),
+    RefreshUrl(anyhow::Error),
+    Fatal(anyhow::Error),
+}
+
+#[cfg(test)]
+impl PartAttemptError {
+    fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::RetrySameUrl(err) | Self::RefreshUrl(err) | Self::Fatal(err) => err,
+        }
     }
 }
 
@@ -612,6 +632,32 @@ impl WssClient {
         Ok(())
     }
 
+    async fn fetch_psurl(
+        &self,
+        upload_name: &str,
+        up_id: &str,
+        part_nu: Option<usize>,
+        fsize: u64,
+    ) -> Result<String> {
+        let psurl_payload = PsurlPayload {
+            ispart: part_nu.is_some(),
+            fname: upload_name,
+            partnu: part_nu,
+            fsize,
+            up_id,
+        };
+
+        let psurl_data: PsurlData = self
+            .post_api("/ap/uploadv2/psurl", &psurl_payload, &[])
+            .await
+            .context("请求上传 URL 失败")?;
+        if psurl_data.url.is_empty() {
+            bail!("获取上传 URL 失败: {:?}", psurl_data);
+        }
+
+        Ok(psurl_data.url)
+    }
+
     async fn upload_part_to_cos(
         &self,
         upload_url: &str,
@@ -619,56 +665,130 @@ impl WssClient {
         offset: u64,
         part_size: u64,
         bar: ProgressBar,
-    ) -> Result<()> {
+        attempt_sent: Arc<AtomicU64>,
+    ) -> std::result::Result<(), PartAttemptError> {
         let mut file = File::open(file_path)
             .await
-            .with_context(|| format!("打开文件失败: {}", file_path.display()))?;
+            .with_context(|| format!("打开文件失败: {}", file_path.display()))
+            .map_err(PartAttemptError::Fatal)?;
 
         if offset > 0 {
             file.seek(SeekFrom::Start(offset))
                 .await
-                .with_context(|| format!("定位文件偏移失败: offset={offset}"))?;
+                .with_context(|| format!("定位文件偏移失败: offset={offset}"))
+                .map_err(PartAttemptError::Fatal)?;
         }
 
         let reader = file.take(part_size);
-        let body = Body::wrap(ProgressFileBody::new(reader, part_size, bar));
+        let body = Body::wrap(ProgressFileBody::new(reader, part_size, bar, attempt_sent));
 
         let resp = self
             .cos_http
             .put(upload_url)
             .header(CONTENT_LENGTH, part_size)
             .header(CONTENT_TYPE, "binary/octet-stream")
+            // 如果你已在 WssClient::new 把 USER_AGENT 放进 cos_http 的 default_headers，这行可删
+            .header(USER_AGENT, USER_AGENT_VALUE)
             .body(body)
             .send()
             .await
-            .context("COS PUT 请求失败")?;
+            .map_err(|err| {
+                let is_fatal = err.is_builder();
+                let err = anyhow::Error::new(err).context("COS PUT 请求失败");
+                if is_fatal {
+                    PartAttemptError::Fatal(err)
+                } else {
+                    PartAttemptError::RetrySameUrl(err)
+                }
+            })?;
 
         let status = resp.status();
         if status.as_u16() != 200 {
+            let code = status.as_u16();
             let resp_body = resp.text().await.unwrap_or_default();
-            bail!("COS 上传失败，状态码 {}: {}", status.as_u16(), resp_body);
+            let err = anyhow::anyhow!("COS 上传失败，状态码 {code}: {resp_body}");
+            return match code {
+                403 => Err(PartAttemptError::RefreshUrl(err)),
+                408 | 429 | 500..=599 => Err(PartAttemptError::RetrySameUrl(err)),
+                _ => Err(PartAttemptError::Fatal(err)),
+            };
         }
 
         Ok(())
     }
 
-    async fn upload_to_cos(
+    /// 统一处理单文件（part_nu = None）和分片（part_nu = Some(n)）的带重试上传
+    async fn upload_chunk_with_retry(
         &self,
-        upload_url: &str,
+        upload_name: &str,
+        up_id: &str,
+        part_nu: Option<usize>,
         file_path: &Path,
-        file_size: u64,
+        offset: u64,
+        part_size: u64,
+        bar: &ProgressBar,
     ) -> Result<()> {
-        let bar = create_progress_bar(file_size);
-        if let Err(err) = self
-            .upload_part_to_cos(upload_url, file_path, 0, file_size, bar.clone())
+        const MAX_ATTEMPTS: usize = 3;
+        let label = match part_nu {
+            Some(n) => format!("分片 {n}"),
+            None => "文件".to_string(),
+        };
+        let jitter_seed = part_nu.unwrap_or(0) as u64;
+
+        let mut upload_url = self
+            .fetch_psurl(upload_name, up_id, part_nu, part_size)
             .await
-        {
-            bar.abandon();
-            return Err(err);
+            .with_context(|| format!("获取{label}上传 URL 失败"))?;
+
+        for attempt in 1..=MAX_ATTEMPTS {
+            let attempt_sent = Arc::new(AtomicU64::new(0));
+
+            let res = self
+                .upload_part_to_cos(
+                    &upload_url,
+                    file_path,
+                    offset,
+                    part_size,
+                    bar.clone(),
+                    attempt_sent.clone(),
+                )
+                .await;
+
+            let (need_refresh, err) = match res {
+                Ok(()) => return Ok(()),
+                Err(PartAttemptError::Fatal(err)) => {
+                    bar.dec(attempt_sent.load(Ordering::Relaxed));
+                    return Err(err).with_context(|| format!("{label}发生不可恢复错误"));
+                }
+                Err(PartAttemptError::RetrySameUrl(err)) => (false, err),
+                Err(PartAttemptError::RefreshUrl(err)) => (true, err),
+            };
+
+            bar.dec(attempt_sent.load(Ordering::Relaxed));
+
+            if attempt == MAX_ATTEMPTS {
+                return Err(err).with_context(|| format!("{label}重试 {MAX_ATTEMPTS} 次后仍失败"));
+            }
+
+            let base_ms = 1000u64 << (attempt - 1);
+            let jitter_ms = ((jitter_seed * 173) + (attempt as u64 * 97)) % 500;
+            let delay = Duration::from_millis(base_ms + jitter_ms);
+
+            bar.println(format!(
+                "[警告] {label}第 {attempt} 次上传失败: {err:#}，{delay:?} 后重试"
+            ));
+            tokio::time::sleep(delay).await;
+
+            if need_refresh {
+                bar.println(format!("[提示] {label}遇到 403，正在重新获取上传 URL..."));
+                upload_url = self
+                    .fetch_psurl(upload_name, up_id, part_nu, part_size)
+                    .await
+                    .with_context(|| format!("{label}刷新上传 URL 失败"))?;
+            }
         }
 
-        bar.finish();
-        Ok(())
+        unreachable!()
     }
 
     /// Executes the full Wenshushu upload workflow for one or more files.
@@ -747,8 +867,9 @@ impl WssClient {
 
         // 5. 上传文件
         for item in items {
-            tracing::info!(">> 未命中秒传，开始执行物理直传...");
+            tracing::info!(">> 开始执行物理直传...");
             let is_part = item.file_size > PART_SIZE;
+            let bar = create_progress_bar(item.file_size);
 
             if is_part {
                 let total_parts = item.file_size.div_ceil(PART_SIZE) as usize;
@@ -757,8 +878,6 @@ impl WssClient {
                     item.file_size,
                     total_parts
                 );
-
-                let bar = create_progress_bar(item.file_size);
                 let mut join_set = JoinSet::new();
 
                 for idx in 0..total_parts {
@@ -788,30 +907,17 @@ impl WssClient {
                     let part_bar = bar.clone();
 
                     join_set.spawn(async move {
-                        let psurl_payload = PsurlPayload {
-                            ispart: true,
-                            fname: &upload_name,
-                            partnu: Some(part_nu),
-                            fsize: part_size,
-                            up_id: &up_id,
-                        };
-                        let psurl_data: PsurlData = client
-                            .post_api("/ap/uploadv2/psurl", &psurl_payload, &[])
-                            .await
-                            .with_context(|| format!("获取分片 {part_nu} 上传 URL 失败"))?;
-
                         client
-                            .upload_part_to_cos(
-                                &psurl_data.url,
+                            .upload_chunk_with_retry(
+                                &upload_name,
+                                &up_id,
+                                Some(part_nu),
                                 &file_path,
                                 offset,
                                 part_size,
-                                part_bar,
+                                &part_bar,
                             )
                             .await
-                            .with_context(|| format!("传输分片 {part_nu} 至 COS 失败"))?;
-
-                        Ok(())
                     });
                 }
 
@@ -828,27 +934,22 @@ impl WssClient {
                         }
                     }
                 }
-
-                bar.finish();
-            } else {
-                // 申请预签名链接
-                let psurl_payload = PsurlPayload {
-                    ispart: false,
-                    fname: item.upload_name,
-                    partnu: None,
-                    fsize: item.file_size,
-                    up_id: &upid_data.up_id,
-                };
-                let psurl_data: PsurlData = self
-                    .post_api("/ap/uploadv2/psurl", &psurl_payload, &[])
-                    .await
-                    .context("获取上传 URL 失败")?;
-
-                // PUT 传输文件实体
-                self.upload_to_cos(&psurl_data.url, item.file_path, item.file_size)
-                    .await
-                    .context("传输文件实体至 COS 失败")?;
+            } else if let Err(err) = self
+                .upload_chunk_with_retry(
+                    item.upload_name,
+                    &upid_data.up_id,
+                    None,
+                    item.file_path,
+                    0,
+                    item.file_size,
+                    &bar,
+                )
+                .await
+            {
+                bar.abandon();
+                return Err(err).context("传输文件实体至 COS 失败");
             }
+            bar.finish();
 
             // 完成提交
             let complete_payload = CompletePayload {
@@ -1186,8 +1287,13 @@ mod tests {
             let bar = ProgressBar::hidden();
             bar.set_length(data.len() as u64);
 
-            let mut body =
-                ProgressFileBody::new(std::io::Cursor::new(data), data.len() as u64, bar.clone());
+            let attempt_sent = Arc::new(AtomicU64::new(0));
+            let mut body = ProgressFileBody::new(
+                std::io::Cursor::new(data),
+                data.len() as u64,
+                bar.clone(),
+                attempt_sent.clone(),
+            );
             assert_eq!(body.size_hint().exact(), Some(data.len() as u64));
             assert!(!body.is_end_stream());
 
@@ -1205,78 +1311,7 @@ mod tests {
             assert_eq!(bar.position(), data.len() as u64);
             assert_eq!(body.size_hint().exact(), Some(0));
             assert!(body.is_end_stream());
-        });
-    }
-
-    #[test]
-    fn test_upload_to_cos_streams_6mb_with_single_content_length() {
-        use std::io::Write;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        rt.block_on(async {
-            let payload_len = 6 * 1024 * 1024usize;
-            let payload = vec![0x5Au8; payload_len];
-            let mut tmp = tempfile::NamedTempFile::new().unwrap();
-            tmp.write_all(&payload).unwrap();
-            tmp.flush().unwrap();
-
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-
-            let server_task = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut req_buf = Vec::new();
-                let mut chunk = [0u8; 8192];
-                let header_end = loop {
-                    let n = socket.read(&mut chunk).await.unwrap();
-                    assert!(n > 0, "unexpected EOF before headers");
-                    req_buf.extend_from_slice(&chunk[..n]);
-                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break pos + 4;
-                    }
-                };
-
-                let headers_str = String::from_utf8_lossy(&req_buf[..header_end]).to_string();
-                let cl_count = headers_str
-                    .lines()
-                    .filter(|l| l.to_ascii_lowercase().starts_with("content-length:"))
-                    .count();
-                assert_eq!(cl_count, 1, "headers: {headers_str}");
-                assert!(
-                    !headers_str
-                        .to_ascii_lowercase()
-                        .contains("transfer-encoding:"),
-                    "unexpected chunked header: {headers_str}"
-                );
-
-                let mut body_received = req_buf.len() - header_end;
-                while body_received < payload_len {
-                    let n = socket.read(&mut chunk).await.unwrap();
-                    assert!(n > 0, "unexpected EOF in body at {body_received}");
-                    body_received += n;
-                }
-                assert_eq!(body_received, payload_len);
-
-                socket
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
-            });
-
-            let client = WssClient::new(true).unwrap();
-            let url = format!("http://{addr}/upload");
-            client
-                .upload_to_cos(&url, tmp.path(), payload_len as u64)
-                .await
-                .unwrap();
-
-            server_task.await.unwrap();
+            assert_eq!(attempt_sent.load(Ordering::Relaxed), data.len() as u64);
         });
     }
 
@@ -1364,12 +1399,21 @@ mod tests {
 
             let client = WssClient::new(true).unwrap();
             let url = format!("http://{addr}/part3");
+            let attempt_sent = Arc::new(AtomicU64::new(0));
             client
-                .upload_part_to_cos(&url, tmp.path(), offset, part_size, ProgressBar::hidden())
+                .upload_part_to_cos(
+                    &url,
+                    tmp.path(),
+                    offset,
+                    part_size,
+                    ProgressBar::hidden(),
+                    attempt_sent.clone(),
+                )
                 .await
+                .map_err(PartAttemptError::into_anyhow)
                 .unwrap();
-
             server_task.await.unwrap();
+            assert_eq!(attempt_sent.load(Ordering::Relaxed), part_size);
         });
     }
 }
