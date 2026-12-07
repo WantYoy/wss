@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Parser, Subcommand};
 use std::fs::File;
 
-use crate::archive::prepare_uploads;
+use crate::archive::{expand_paths, prepare_uploads};
 use crate::client::{UploadItem, UploadOptions, WssClient};
 
 #[derive(Debug, Parser)]
@@ -48,6 +48,10 @@ enum Commands {
         /// 获取取件码
         #[arg(long)]
         code: bool,
+
+        /// 忽略 .gitignore 规则（上传所有文件）
+        #[arg(long)]
+        no_gitignore: bool,
 
         /// 要上传的文件或文件夹路径（可多个）
         #[arg(required = true, value_name = "PATH")]
@@ -93,9 +97,12 @@ async fn run() -> Result<()> {
             remark,
             pwd,
             code,
+            no_gitignore,
             paths,
         } => {
-            let prepared = prepare_uploads(&paths)?;
+            let use_gitignore = !no_gitignore;
+            let paths = expand_paths(&paths, use_gitignore)?;
+            let prepared = prepare_uploads(&paths, use_gitignore)?;
             let mut hashed_entries = Vec::with_capacity(prepared.entries.len());
             let mut total_size: u64 = 0;
             for entry in &prepared.entries {
@@ -243,6 +250,7 @@ mod tests {
             "--pwd=123456",
             "--code",
             "--no-proxy",
+            "--no-gitignore",
             "./rust",
         ])
         .unwrap();
@@ -253,12 +261,14 @@ mod tests {
                 remark,
                 pwd,
                 code,
+                no_gitignore,
                 paths,
             } => {
                 assert_eq!(sender, "张三");
                 assert_eq!(remark, "测试");
                 assert_eq!(pwd, "123456");
                 assert!(code);
+                assert!(no_gitignore);
                 assert!(cli.no_proxy);
                 assert_eq!(paths, vec![PathBuf::from("./rust")]);
             }

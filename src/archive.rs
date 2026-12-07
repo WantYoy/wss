@@ -3,6 +3,8 @@ use std::io::{BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use globset::GlobBuilder;
+use ignore::WalkBuilder;
 use tempfile::TempDir;
 use zip::CompressionMethod;
 use zip::ZipWriter;
@@ -59,32 +61,6 @@ fn relative_path_slash(rel_path: &Path) -> Result<String> {
         }
     }
     Ok(parts.join("/"))
-}
-
-/// Recursively collects regular files under `dir_path`, returning `(full_path, relative_slash_path)` sorted deterministically.
-fn collect_dir_files(root: &Path, current: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
-    let entries = std::fs::read_dir(current)
-        .with_context(|| format!("读取目录失败: {}", current.display()))?;
-
-    for entry in entries {
-        let entry = entry.with_context(|| format!("读取目录项失败: {}", current.display()))?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .with_context(|| format!("获取文件类型失败: {}", path.display()))?;
-
-        if file_type.is_dir() {
-            collect_dir_files(root, &path, out)?;
-        } else if file_type.is_file() || (file_type.is_symlink() && path.is_file()) {
-            let rel = path
-                .strip_prefix(root)
-                .with_context(|| format!("计算相对路径失败: {}", path.display()))?;
-            let rel_slash = relative_path_slash(rel)?;
-            out.push((path, rel_slash));
-        }
-    }
-
-    Ok(())
 }
 
 fn prepare_single_entry(
@@ -147,7 +123,7 @@ fn prepare_single_entry(
 }
 
 /// 准备多个路径的上传批次（文件和文件夹可混合）
-pub fn prepare_uploads(input_paths: &[PathBuf]) -> Result<PreparedUpload> {
+pub fn prepare_uploads(input_paths: &[PathBuf], use_gitignore: bool) -> Result<PreparedUpload> {
     if input_paths.is_empty() {
         bail!("没有指定任何上传路径");
     }
@@ -177,12 +153,13 @@ pub fn prepare_uploads(input_paths: &[PathBuf]) -> Result<PreparedUpload> {
         } else if metadata.is_dir() {
             dir_count += 1;
             let root_name = resolve_dir_name(input_path)?;
-            let mut collected = Vec::new();
-            collect_dir_files(input_path, input_path, &mut collected)?;
-            collected.sort_by(|a, b| a.1.cmp(&b.1));
+            let collected = collect_dir_files(input_path, use_gitignore)?;
 
             if collected.is_empty() {
-                bail!("文件夹为空，不包含任何文件: {}", input_path.display());
+                bail!(
+                    "文件夹为空或所有文件均被 .gitignore 忽略: {}",
+                    input_path.display()
+                );
             }
 
             for (file_path, rel_slash) in collected {
@@ -205,6 +182,185 @@ pub fn prepare_uploads(input_paths: &[PathBuf]) -> Result<PreparedUpload> {
         is_dir: dir_count > 0,
         _temp_dir: temp_dir,
     })
+}
+
+fn has_glob_meta(s: &str) -> bool {
+    s.contains(['*', '?', '[', '{'])
+}
+
+/// 构造统一的目录遍历器，按需应用 `.gitignore` 规则
+fn build_walker(root: &Path, use_gitignore: bool) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(root);
+    builder.follow_links(false);
+
+    if use_gitignore {
+        builder
+            .hidden(false) // 不默认隐藏 dotfiles（如 .env/.github），交由 .gitignore 决定
+            .ignore(false) // 只遵循 git 规则，不额外读取 ripgrep 的 .ignore
+            .parents(true) // 向上继承父目录的 .gitignore
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true)
+            .require_git(false) // 即使目录没有 .git 文件夹，只要存在 .gitignore 也生效
+            .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
+    } else {
+        builder.standard_filters(false);
+    }
+
+    builder
+}
+
+/// 将通配符路径拆分为：(起始目录, 相对 glob 模式, 非递归时的最大深度)
+fn split_glob_pattern(pattern: &Path) -> Result<(PathBuf, String, Option<usize>)> {
+    let mut base_dir = PathBuf::new();
+    let mut rest_parts: Vec<String> = Vec::new();
+    let mut in_glob = false;
+
+    for comp in pattern.components() {
+        if !in_glob {
+            match comp {
+                Component::Normal(seg) => {
+                    let s = seg
+                        .to_str()
+                        .with_context(|| format!("路径包含非 UTF-8 字符: {}", pattern.display()))?;
+                    if has_glob_meta(s) {
+                        in_glob = true;
+                        rest_parts.push(s.to_string());
+                    } else {
+                        base_dir.push(seg);
+                    }
+                }
+                _ => base_dir.push(comp.as_os_str()),
+            }
+        } else {
+            match comp {
+                Component::Normal(seg) => {
+                    let s = seg
+                        .to_str()
+                        .with_context(|| format!("路径包含非 UTF-8 字符: {}", pattern.display()))?;
+                    rest_parts.push(s.to_string());
+                }
+                Component::CurDir => {}
+                _ => bail!("通配符后不支持该路径组件: {}", pattern.display()),
+            }
+        }
+    }
+
+    if base_dir.as_os_str().is_empty() {
+        base_dir.push(".");
+    }
+
+    let is_recursive = rest_parts.iter().any(|p| p.contains("**"));
+    let max_depth = if is_recursive {
+        None
+    } else {
+        Some(rest_parts.len())
+    };
+    let rest_pattern = rest_parts.join("/");
+
+    Ok((base_dir, rest_pattern, max_depth))
+}
+
+/// 展开输入路径中的通配符，并按需应用 `.gitignore` 规则。
+/// 真实存在的字面路径（含显式指定的单个文件）直接保留，不受 `.gitignore` 拦截。
+pub fn expand_paths(input_paths: &[PathBuf], use_gitignore: bool) -> Result<Vec<PathBuf>> {
+    let mut expanded = Vec::with_capacity(input_paths.len());
+
+    for path in input_paths {
+        if std::fs::metadata(path).is_ok() {
+            expanded.push(path.clone());
+            continue;
+        }
+
+        let Some(raw) = path.to_str() else {
+            expanded.push(path.clone());
+            continue;
+        };
+
+        if !has_glob_meta(raw) {
+            expanded.push(path.clone());
+            continue;
+        }
+
+        let (base_dir, rest_pattern, max_depth) = split_glob_pattern(path)?;
+        if !base_dir.is_dir() {
+            bail!("通配符基础目录不存在或不是文件夹: {}", base_dir.display());
+        }
+
+        let matcher = GlobBuilder::new(&rest_pattern)
+            .literal_separator(true)
+            .case_insensitive(cfg!(windows))
+            .build()
+            .with_context(|| format!("无效的通配符模式: {raw}"))?
+            .compile_matcher();
+
+        let mut builder = build_walker(&base_dir, use_gitignore);
+        builder.max_depth(max_depth);
+
+        let mut matched: Vec<(String, PathBuf)> = Vec::new();
+        for entry in builder.build() {
+            let entry = entry.with_context(|| format!("遍历通配符匹配项失败: {raw}"))?;
+            if entry.depth() == 0 {
+                continue;
+            }
+            let entry_path = entry.path();
+            let Some(file_type) = entry.file_type() else {
+                continue;
+            };
+
+            // 递归匹配（含 `**`）只收集文件，避免目录和内部文件被重复加入
+            if max_depth.is_none()
+                && !(file_type.is_file() || (file_type.is_symlink() && entry_path.is_file()))
+            {
+                continue;
+            }
+
+            let rel = entry_path
+                .strip_prefix(&base_dir)
+                .with_context(|| format!("计算相对路径失败: {}", entry_path.display()))?;
+            let rel_slash = relative_path_slash(rel)?;
+
+            if matcher.is_match(&rel_slash) {
+                matched.push((rel_slash, entry_path.to_path_buf()));
+            }
+        }
+
+        if matched.is_empty() {
+            bail!("通配符未匹配到任何文件或文件夹: {raw}");
+        }
+
+        matched.sort_by(|a, b| a.0.cmp(&b.0));
+        expanded.extend(matched.into_iter().map(|(_, p)| p));
+    }
+
+    Ok(expanded)
+}
+
+/// 递归收集目录下所有普通文件，返回按相对路径排序的 `(full_path, relative_slash_path)`
+fn collect_dir_files(root: &Path, use_gitignore: bool) -> Result<Vec<(PathBuf, String)>> {
+    let mut out = Vec::new();
+
+    for entry in build_walker(root, use_gitignore).build() {
+        let entry = entry.with_context(|| format!("遍历目录失败: {}", root.display()))?;
+        if entry.depth() == 0 {
+            continue;
+        }
+        let path = entry.path();
+        let Some(file_type) = entry.file_type() else {
+            continue;
+        };
+
+        if file_type.is_file() || (file_type.is_symlink() && path.is_file()) {
+            let rel = path
+                .strip_prefix(root)
+                .with_context(|| format!("计算相对路径失败: {}", path.display()))?;
+            let rel_slash = relative_path_slash(rel)?;
+            out.push((path.to_path_buf(), rel_slash));
+        }
+    }
+
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -234,7 +390,7 @@ mod tests {
         ] {
             let file_path = dir.path().join(name);
             std::fs::write(&file_path, content).unwrap();
-            let prepared = prepare_uploads(std::slice::from_ref(&file_path)).unwrap();
+            let prepared = prepare_uploads(std::slice::from_ref(&file_path), false).unwrap();
             assert!(!prepared.is_dir);
             assert_eq!(prepared.entries.len(), 1);
             let entry = &prepared.entries[0];
@@ -259,7 +415,7 @@ mod tests {
         let file_path = dir.path().join("notes.txt");
         std::fs::write(&file_path, b"plain text").unwrap();
 
-        let prepared = prepare_uploads(std::slice::from_ref(&file_path)).unwrap();
+        let prepared = prepare_uploads(std::slice::from_ref(&file_path), false).unwrap();
         assert!(!prepared.is_dir);
         assert_eq!(prepared.entries.len(), 1);
         assert!(!prepared.entries[0].was_compressed);
@@ -291,7 +447,7 @@ mod tests {
             std::fs::write(rust_dir.join(rel), vec![b'x'; len]).unwrap();
         }
 
-        let prepared = prepare_uploads(&[rust_dir]).unwrap();
+        let prepared = prepare_uploads(&[rust_dir], false).unwrap();
         assert!(prepared.is_dir);
         assert_eq!(prepared.entries.len(), 9);
 
@@ -314,7 +470,77 @@ mod tests {
     #[test]
     fn test_prepare_upload_rejects_missing_or_empty_dir() {
         let dir = TempDir::new().unwrap();
-        assert!(prepare_uploads(&[dir.path().to_path_buf()]).is_err());
-        assert!(prepare_uploads(&[dir.path().join("missing.apk")]).is_err());
+        assert!(prepare_uploads(&[dir.path().to_path_buf()], false).is_err());
+        assert!(prepare_uploads(&[dir.path().join("missing.apk")], false).is_err());
+    }
+
+    #[test]
+    fn test_expand_paths_glob_and_literal() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.js"), b"a").unwrap();
+        std::fs::write(dir.path().join("b.js"), b"b").unwrap();
+        std::fs::write(dir.path().join("readme.md"), b"md").unwrap();
+
+        // 通配符展开
+        let pattern = dir.path().join("*.js");
+        let expanded = expand_paths(&[pattern], false).unwrap();
+        assert_eq!(
+            expanded,
+            vec![dir.path().join("a.js"), dir.path().join("b.js")]
+        );
+
+        // 字面量文件名含 `[` 且真实存在时，不应被误当成通配符
+        let bracket_file = dir.path().join("report[1].txt");
+        std::fs::write(&bracket_file, b"ok").unwrap();
+        let expanded_literal = expand_paths(std::slice::from_ref(&bracket_file), false).unwrap();
+        assert_eq!(expanded_literal, vec![bracket_file]);
+
+        // 通配符无匹配时给出明确报错
+        let no_match = dir.path().join("*.rs");
+        assert!(expand_paths(&[no_match], false).is_err());
+    }
+
+    #[test]
+    fn test_gitignore_filters_dir_and_glob_but_allows_explicit_file() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("dist")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+
+        std::fs::write(root.join(".gitignore"), "*.log\ndist/\nignored.js\n").unwrap();
+        std::fs::write(root.join(".git/HEAD"), b"ref: refs/heads/main").unwrap();
+        std::fs::write(root.join("keep.js"), b"keep").unwrap();
+        std::fs::write(root.join("ignored.js"), b"ignored").unwrap();
+        std::fs::write(root.join("debug.log"), b"log").unwrap();
+        std::fs::write(root.join("src/app.js"), b"app").unwrap();
+        std::fs::write(root.join("dist/bundle.js"), b"bundle").unwrap();
+
+        // 1. 递归通配符尊重 .gitignore（且支持 *.{js,ts} 等花括号语法）
+        let glob_pat = root.join("**/*.js");
+        let expanded = expand_paths(&[glob_pat], true).unwrap();
+        assert_eq!(
+            expanded,
+            vec![root.join("keep.js"), root.join("src/app.js")]
+        );
+
+        // 2. 上传目录尊重 .gitignore，同时跳过 .git/
+        let prepared = prepare_uploads(std::slice::from_ref(&root), true).unwrap();
+        let names: Vec<&str> = prepared
+            .entries
+            .iter()
+            .map(|e| e.upload_name.as_str())
+            .collect();
+        assert!(names.contains(&"repo/keep.js"));
+        assert!(names.contains(&"repo/src/app.js"));
+        assert!(!names.iter().any(|n| n.contains("ignored.js")));
+        assert!(!names.iter().any(|n| n.contains("debug.log")));
+        assert!(!names.iter().any(|n| n.contains("dist/")));
+        assert!(!names.iter().any(|n| n.contains(".git/")));
+
+        // 3. 显式指定的单文件即使命中 .gitignore 也允许上传
+        let explicit = root.join("ignored.js");
+        let expanded_explicit = expand_paths(std::slice::from_ref(&explicit), true).unwrap();
+        assert_eq!(expanded_explicit, vec![explicit]);
     }
 }
