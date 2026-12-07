@@ -256,3 +256,4 @@ jobs:
         with:
           files: artifacts/*
           body_path: release_notes.md
+          draft: true
