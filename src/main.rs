@@ -5,7 +5,7 @@ mod crypto;
 use std::path::PathBuf;
 use std::process;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgGroup, Parser, Subcommand};
 use std::fs::File;
 
@@ -107,7 +107,7 @@ async fn run() -> Result<()> {
             let mut total_size: u64 = 0;
             for entry in &prepared.entries {
                 if entry.was_compressed {
-                    println!(
+                    tracing::info!(
                         "检测到 .apk/.exe 后缀，已使用 zip 压缩: {} -> {}",
                         entry.original_path.display(),
                         entry.upload_name
@@ -130,7 +130,7 @@ async fn run() -> Result<()> {
 
             // 摘要打印：单路径保持原样，多路径给汇总
             if paths.len() == 1 && prepared.is_dir {
-                println!(
+                tracing::info!(
                     "文件夹: {} (文件数: {}, 总大小: {} 字节)",
                     paths[0].display(),
                     hashed_entries.len(),
@@ -138,19 +138,22 @@ async fn run() -> Result<()> {
                 );
             } else if paths.len() == 1 {
                 if let Some(first) = hashed_entries.first() {
-                    println!(
+                    tracing::info!(
                         "文件: {} (大小: {} 字节)",
-                        first.upload_name, first.file_size
+                        first.upload_name,
+                        first.file_size
                     );
                 }
             } else {
-                println!(
+                tracing::info!(
                     "共 {} 个路径, {} 个文件, 总大小 {} 字节",
                     paths.len(),
                     hashed_entries.len(),
                     total_size
                 );
             }
+
+            ensure!(hashed_entries.len() <= 500, "上传文件数超过最大限制 500");
 
             let items: Vec<UploadItem<'_>> = hashed_entries
                 .iter()

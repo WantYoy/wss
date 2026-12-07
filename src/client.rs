@@ -687,8 +687,6 @@ impl WssClient {
             .put(upload_url)
             .header(CONTENT_LENGTH, part_size)
             .header(CONTENT_TYPE, "binary/octet-stream")
-            // 如果你已在 WssClient::new 把 USER_AGENT 放进 cos_http 的 default_headers，这行可删
-            .header(USER_AGENT, USER_AGENT_VALUE)
             .body(body)
             .send()
             .await
@@ -717,6 +715,7 @@ impl WssClient {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// 统一处理单文件（part_nu = None）和分片（part_nu = Some(n)）的带重试上传
     async fn upload_chunk_with_retry(
         &self,

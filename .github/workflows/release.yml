@@ -160,6 +160,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -169,8 +173,86 @@ jobs:
         working-directory: artifacts
         run: sha256sum wss-* > checksums.txt
 
+      - name: Generate release notes
+        shell: bash
+        run: |
+          CURRENT_TAG="${GITHUB_REF_NAME}"
+          PREV_TAG=$(git describe --tags --abbrev=0 "${CURRENT_TAG}^" 2>/dev/null || true)
+
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log "${PREV_TAG}..${CURRENT_TAG}" --no-merges --pretty=format:"- %s (%h)")
+            CHANGELOG_LINK="https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${CURRENT_TAG}"
+          else
+            COMMITS=$(git log "${CURRENT_TAG}" --no-merges --pretty=format:"- %s (%h)")
+            CHANGELOG_LINK="https://github.com/${GITHUB_REPOSITORY}/commits/${CURRENT_TAG}"
+          fi
+
+          if [ -z "$COMMITS" ]; then
+            COMMITS="- 常规维护与构建更新"
+          fi
+
+          # 如果你打 tag 时写了版本说明（git tag -a v1.0.0 -m "说明"），会自动放到最上面
+          TAG_MSG=""
+          if [ "$(git cat-file -t "${CURRENT_TAG}")" = "tag" ]; then
+            TAG_MSG=$(git tag -l --format='%(contents)' "${CURRENT_TAG}")
+          fi
+
+          : > release_notes.md
+          if [ -n "$TAG_MSG" ]; then
+            {
+              echo "$TAG_MSG"
+              echo ""
+            } >> release_notes.md
+          fi
+
+          {
+            echo "## 更新内容"
+            echo ""
+            echo "$COMMITS"
+            echo ""
+            echo "## 下载说明"
+            echo ""
+          } >> release_notes.md
+
+          cat << 'EOF' >> release_notes.md
+          | 平台 | 适用设备 | 选哪个文件 |
+          | :--- | :--- | :--- |
+          | **Linux** | 普通 64 位电脑 / 服务器 | `x86_64-unknown-linux-gnu.tar.gz` |
+          | **Linux** | 静态版（老系统 / Alpine / Docker） | `x86_64-unknown-linux-musl.tar.gz` |
+          | **Linux** | ARM 服务器 / 树莓派 | `aarch64-unknown-linux-gnu.tar.gz` |
+          | **Android** | 绝大多数安卓手机 | `aarch64-linux-android.tar.gz` |
+          | **Android** | 模拟器 / x86 平板 | `x86_64-linux-android.tar.gz` |
+          | **macOS** | Apple Silicon（M1 / M2 / M3 / M4） | `aarch64-apple-darwin.tar.gz` |
+          | **macOS** | Intel 芯片 | `x86_64-apple-darwin.tar.gz` |
+          | **Windows** | 64 位电脑 | `x86_64-pc-windows-msvc.zip` |
+
+          ## 校验文件完整性
+
+          ```bash
+          sha256sum -c checksums.txt --ignore-missing
+          ```
+
+          <details>
+          <summary>查看 SHA256 校验值</summary>
+
+          ```text
+          EOF
+
+          cat artifacts/checksums.txt >> release_notes.md
+
+          cat << 'EOF' >> release_notes.md
+          ```
+
+          </details>
+          EOF
+
+          {
+            echo ""
+            echo "**完整代码对比**: ${CHANGELOG_LINK}"
+          } >> release_notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
-          generate_release_notes: true
+          body_path: release_notes.md
